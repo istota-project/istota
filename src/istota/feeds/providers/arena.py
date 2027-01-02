@@ -21,13 +21,16 @@ from __future__ import annotations
 
 import html
 import logging
+from collections.abc import Sequence
 from datetime import datetime, timezone
 from urllib.parse import quote, urlencode
 
 import httpx
 
+from istota.feeds.image_urls import dedupe_image_variants, stored_fields
 from istota.feeds.models import FeedRateLimited, FetchedItem, retry_after_from_headers
-from istota.feeds.sanitize import html_to_text, sanitize_html
+from istota.reading.profiles import POST
+from istota.reading.render import Body, Options, render
 from istota.sandbox import guarded_http
 from istota.sandbox.vpn_route import VpnRoute
 
@@ -176,42 +179,43 @@ def _build_text(block: dict, block_id: str) -> FetchedItem:
     ``content`` is empty, which is why the other builders read the opposite
     field.
     """
-    body_html, body_text = _rich_text(block.get("content"))
-    note_html, note_text = _rich_text(block.get("description"))
+    body_html, body_text, body_images = _rich_text(block.get("content"))
+    note_html, note_text, note_images = _rich_text(block.get("description"))
 
     # Are.na's editor lets the same words end up in both fields; printing the
     # block twice reads as a bug.
     if note_text and body_text and note_text.strip() == body_text.strip():
-        note_html, note_text = None, None
+        note_html, note_text, note_images = None, None, []
 
     return _item(
         block, block_id,
         content_html="\n".join(p for p in (body_html, note_html) if p) or None,
         content_text=_join_text(body_text, note_text),
+        image_urls=dedupe_image_variants([*body_images, *note_images]),
     )
 
 
 def _build_image(block: dict, block_id: str) -> FetchedItem:
     # The curator's note on *why* they saved the picture is real content; v2
     # dropped it for Image blocks entirely.
-    body_html, body_text = _rich_text(block.get("description"))
+    body_html, body_text, images = _rich_text(block.get("description"), _image_urls(block))
     return _item(
         block, block_id,
         content_html=body_html,
         content_text=body_text,
-        image_urls=_image_urls(block),
+        image_urls=images,
     )
 
 
 def _build_link(block: dict, block_id: str) -> FetchedItem:
-    body_html, body_text = _rich_text(block.get("description"))
+    body_html, body_text, images = _rich_text(block.get("description"), _image_urls(block))
     source_url = _source_url(block)
     html_parts = [p for p in (body_html, _source_link(block)) if p]
     return _item(
         block, block_id,
         content_html="\n".join(html_parts) or None,
         content_text=_join_text(body_text, source_url),
-        image_urls=_image_urls(block),
+        image_urls=images,
     )
 
 
@@ -225,7 +229,7 @@ def _build_embed(block: dict, block_id: str) -> FetchedItem:
     passes through, and Are.na frequently wraps the frame in a third-party
     ``cdn.embedly.com`` document.
     """
-    body_html, body_text = _rich_text(block.get("description"))
+    body_html, body_text, images = _rich_text(block.get("description"), _image_urls(block))
     source_url = _source_url(block)
     html_parts = [
         p for p in (body_html, _source_link(block, verb="Watch on")) if p
@@ -234,7 +238,7 @@ def _build_embed(block: dict, block_id: str) -> FetchedItem:
         block, block_id,
         content_html="\n".join(html_parts) or None,
         content_text=_join_text(body_text, source_url),
-        image_urls=_image_urls(block),
+        image_urls=images,
         embed_url=source_url,
     )
 
@@ -246,7 +250,7 @@ def _build_attachment(block: dict, block_id: str) -> FetchedItem:
     Are.na renders a cover page for a PDF, so without it the card looks like
     an image and a click zooms page 1 rather than opening the document.
     """
-    body_html, body_text = _rich_text(block.get("description"))
+    body_html, body_text, images = _rich_text(block.get("description"), _image_urls(block))
     attachment = block.get("attachment")
     attachment = attachment if isinstance(attachment, dict) else {}
     file_url = attachment.get("url")
@@ -264,14 +268,14 @@ def _build_attachment(block: dict, block_id: str) -> FetchedItem:
         content_html="\n".join(parts) or None,
         content_text=_join_text(body_text, label),
         # Are.na renders a cover page for PDFs; without it the card is text-only.
-        image_urls=_image_urls(block),
+        image_urls=images,
         file_url=str(file_url) if file_url else None,
     )
 
 
 def _build_channel(block: dict, block_id: str) -> FetchedItem:
     """A nested channel connected into this one — not a Block at all."""
-    body_html, body_text = _rich_text(block.get("description"))
+    body_html, body_text, images = _rich_text(block.get("description"))
     slug = block.get("slug")
     url = ARENA_CHANNEL_URL.format(slug=slug) if slug else _block_url(block_id)
 
@@ -289,6 +293,7 @@ def _build_channel(block: dict, block_id: str) -> FetchedItem:
         url=url,
         content_html="\n".join(parts),
         content_text=_join_text(body_text, note),
+        image_urls=images,
     )
 
 
@@ -303,10 +308,9 @@ def _build_generic(block: dict, block_id: str, *, _safe: bool = False) -> Fetche
     body_text: str | None = None
     images: list[str] = []
     if not _safe:
-        body_html, body_text = _rich_text(
-            block.get("content") or block.get("description")
+        body_html, body_text, images = _rich_text(
+            block.get("content") or block.get("description"), _image_urls(block),
         )
-        images = _image_urls(block)
 
     source_link = _source_link(block) if not _safe else None
     parts = [p for p in (body_html, source_link) if p]
@@ -379,19 +383,22 @@ def _ensure_renderable(
     return item
 
 
-def _rich_text(node) -> tuple[str | None, str | None]:
-    """Unpack a v3 ``{markdown, html, plain}`` field to ``(html, text)``.
+def _rich_text(
+    node, block_images: Sequence[str] = (),
+) -> tuple[str | None, str | None, list[str]]:
+    """Unpack a v3 ``{markdown, html, plain}`` field to ``(html, text, images)``.
 
-    The HTML is sanitised — a block body is user-authored content from an
-    arbitrary Are.na account.
+    The HTML is cleaned and sanitised — a block body is user-authored content
+    from an arbitrary Are.na account. Its lead picture is among the images, as
+    an RSS post's is, after the block's own.
     """
     if not isinstance(node, dict):
-        return None, None
-    cleaned = sanitize_html(node.get("html"))
-    plain = node.get("plain") or node.get("markdown")
-    if not plain:
-        plain = html_to_text(cleaned)
-    return cleaned or None, (plain or None)
+        return None, None, list(block_images)
+    reading = render(Body(node.get("html"), None), Options(POST))
+    body = stored_fields(reading.html, block_images)
+    plain = node.get("plain") or node.get("markdown") or body.content_text
+    images = dedupe_image_variants([*block_images, *body.image_urls])
+    return body.content_html or None, (plain or None), images
 
 
 def _image_urls(block: dict) -> list[str]:

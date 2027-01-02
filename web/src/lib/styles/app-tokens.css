@@ -68,6 +68,10 @@
 	   draws it (the nav wordmark, the dashboard welcome card). */
   --sigil-filter: none;
 
+  /* For reading a post or a mail, where the reader asks for it. Only faces a
+     system has. */
+  --font-serif: ui-serif, 'New York', 'Iowan Old Style', Charter, Georgia, serif;
+
   /* The first-run setup page's column: one short form at a time. In `rem`,
      unlike minot's width caps, because it bounds a form's line length rather than
      a screen, and a form should widen with its text. */

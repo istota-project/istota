@@ -124,7 +124,7 @@ In Settings > Notifications, for you alone.
 
 What was held back while a setting was off is not sent when you turn it on. The number then counts it again.
 
-The number on the app's icon counts open items in categories that are on, and unread messages in rooms that are not off. It can be out of date on a phone without a connection, until the app is opened.
+The number on the app's icon counts open items in categories that are on, and unread messages in rooms that are neither off nor [archived](web-chat.md#archived-rooms). It can be out of date on a phone without a connection, until the app is opened.
 
 | Chat alerts | |
 |---|---|
@@ -132,7 +132,7 @@ The number on the app's icon counts open items in categories that are on, and un
 | Several messages | One alert for each room, with their number and the newest text |
 | Older than five minutes | Counted, without an alert |
 | Failed | Not sent again. The number is corrected later |
-| Not sent | Archived and hidden rooms, and email threads that are not in your list |
+| Not sent | Rooms you [archived](web-chat.md#archived-rooms), and email threads that are not in your list |
 
 The operator sets the times under [`[push]`](configuration/messaging.md#push).
 

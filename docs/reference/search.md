@@ -12,7 +12,7 @@ It opens with the magnifier in the bar, with Cmd+K or Ctrl+K, or with `/` outsid
 
 | Source | Content | A result opens |
 |---|---|---|
-| Chats | Messages in rooms you are in, also other people's | The room at the message |
+| Chats | Messages in rooms you are in, also other people's and those in rooms you [archived](web-chat.md#archived-rooms) | The room at the message |
 | Rooms | Their names | The room |
 | Memory | `USER.md`, memory files, rooms' notes and playbooks | The file, or the room |
 | Facts | What the bot holds to be true now | Nothing. The fact is in the result |
@@ -25,7 +25,9 @@ It opens with the magnifier in the bar, with Cmd+K or Ctrl+K, or with `/` outsid
 
 Relics are there unless they are [turned off](configuration/core.md#relics), and the sources from Briefings down when you use that module. Transactions are searched only when you ask for them.
 
-Not searched: files of the workspace and their names, archived and hidden rooms, email threads that are not in your list of rooms, and [incognito rooms](web-chat.md#incognito-rooms).
+A result from a room you archived is marked "archived", in Chats, in Rooms, and in Memory for the room's notes.
+
+Not searched: files of the workspace and their names, rooms the bot is no longer in, email threads that are not in your list of rooms, and [incognito rooms](web-chat.md#incognito-rooms).
 
 ## Matching
 

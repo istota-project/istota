@@ -1,0 +1,21 @@
+/* A briefing's text, which is Istota's own `.markdown`, with the reader's
+   preferences from the document root (`lib/reading/preferences.svelte.ts`).
+   `markdown.css` sets headings and tables in tokens, so they are set again
+   here to grow with the text. Code is already sized in em. With no preference
+   each rule gives what it replaces. */
+.briefing-text {
+  font-family: var(--reading-font, inherit);
+  font-size: calc(var(--text-base) * var(--reading-size, 1));
+  line-height: var(--reading-leading, var(--leading-normal));
+}
+.briefing-text.markdown :is(h1, h2, h3, h4) {
+  font-size: calc(var(--text-base) * var(--reading-size, 1));
+}
+.briefing-text.markdown table {
+  font-size: calc(var(--text-sm) * var(--reading-size, 1));
+}
+.briefing-text.preview {
+  --reading-font: initial;
+  --reading-size: initial;
+  --reading-leading: initial;
+}

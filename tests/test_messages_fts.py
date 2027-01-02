@@ -94,31 +94,37 @@ def test_upgrade_indexes_existing_rows_once_and_matches_fresh_schema(tmp_path, p
         assert len(matches(conn)) == 2
 
 
-def test_search_uses_all_view_scope_and_fresh_membership(path):
+def test_search_is_the_all_view_and_the_readers_archived_rooms(path):
     with db.get_db(path) as conn:
-        for token in ("shared", "dismissed", "archived", "hidden"):
+        for token in ("shared", "archived", "dead", "hidden"):
             room(conn, token)
         room(conn, "other", "bob")
         conn.execute("INSERT INTO room_members (room_token,user_id) VALUES ('shared','bob')")
-        conn.execute("INSERT INTO room_dismissals (room_token,user_id) VALUES ('dismissed','alice')")
-        conn.execute("UPDATE rooms SET archived=1 WHERE token='archived'")
+        db.set_room_archived_for(conn, "archived", "alice", True)
+        db.set_room_archived_for(conn, "shared", "bob", True)
+        db.set_room_archived(conn, "dead", True)
         conn.execute("INSERT INTO room_bindings (room_token,surface,surface_ref) VALUES ('hidden','email','thread@example.com')")
         shared = message(conn, "shared", author_user_id="bob")
         system = message(conn, "shared", role="system", origin_surface="scheduled")
         message(conn, "shared", origin_surface="scheduled")
-        for token in ("dismissed", "archived", "hidden", "other"):
+        kept = message(conn, "archived")
+        message(conn, "archived", origin_surface="scheduled")
+        for token in ("dead", "hidden", "other"):
             message(conn, token)
         exclude = db.hidden_room_tokens_for_member(conn, "alice")
         assert exclude == {"hidden"}
-        hits = db.search_messages(conn, "alice", '"falcon"*', limit=20, offset=0, exclude_tokens=exclude)
-        assert {h["msg_id"] for h in hits} == {shared, system}
-        assert {h["msg_id"] for h in hits} == {
-            r["msg_id"] for r in db.list_messages_across_rooms(conn, "alice", exclude_tokens=exclude)
-        }
-        assert hits[0]["shared"] == 1
-        assert db.search_messages(conn, "outsider", '"falcon"*', limit=20, offset=0, exclude_tokens=set()) == []
-        conn.execute("DELETE FROM room_members WHERE user_id='alice' AND room_token='shared'")
-        assert db.search_messages(conn, "alice", '"falcon"*', limit=20, offset=0, exclude_tokens=exclude) == []
+
+        def found(user, excluded=exclude):
+            hits = db.search_messages(conn, user, '"falcon"*', limit=20, offset=0, exclude_tokens=excluded)
+            return {h["msg_id"]: (h["shared"], h["archived"]) for h in hits}
+
+        assert found("alice") == {shared: (1, 0), system: (1, 0), kept: (0, 1)}
+        assert {r["msg_id"] for r in db.list_messages_across_rooms(conn, "alice", exclude_tokens=exclude)} == {
+            shared, system}
+        assert {i: found("bob")[i] for i in (shared, system)} == {shared: (1, 1), system: (1, 1)}
+        assert found("outsider", set()) == {}
+        conn.execute("DELETE FROM room_members WHERE user_id='alice'")
+        assert found("alice") == {}
 
 
 def test_rank_recency_paging_and_title_snippet(path):

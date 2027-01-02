@@ -463,14 +463,14 @@ def test_after_a_run_later_mail_need_not_wait(feeds):
 
 
 def test_a_message_that_cannot_be_read_waits_and_is_given_up_after_three_runs(feeds, monkeypatch):
-    clean = mail_items.clean_mail
+    clean = mail_items.render
 
-    def clean_or_fail(html, *args, **kwargs):
-        if "bad" in html:
+    def clean_or_fail(body, options):
+        if "bad" in body.html:
             raise RecursionError
-        return clean(html, *args, **kwargs)
+        return clean(body, options)
 
-    monkeypatch.setattr(mail_items, "clean_mail", clean_or_fail)
+    monkeypatch.setattr(mail_items, "render", clean_or_fail)
     feeds.mail("Bad", html="<p>bad</p>")
     feeds.mail("Good")
     [result] = feeds.poll()
@@ -512,14 +512,14 @@ def test_every_address_with_mail_is_read_and_no_label(feeds, conn):
 
 def test_a_source_removed_while_it_is_read_ends_the_run(feeds, monkeypatch):
     feeds.mail("One", "Two")
-    clean, read = mail_items.clean_mail, []
+    clean, read = mail_items.render, []
 
     def remove(*args, **kwargs):
         read.append(1)
         feeds.write(sources.delete_source, feeds.source_id)
         return clean(*args, **kwargs)
 
-    monkeypatch.setattr(mail_items, "clean_mail", remove)
+    monkeypatch.setattr(mail_items, "render", remove)
     assert feeds.poll() == [] and read == [1]
     assert feeds.entries() == [] and feeds.queue() == []
 
@@ -544,14 +544,14 @@ def test_a_source_another_poll_holds_is_left_alone(feeds, conn):
 
 def test_nothing_is_locked_while_a_message_is_cleaned(feeds, monkeypatch):
     feeds.mail("One")
-    clean = mail_items.clean_mail
+    clean = mail_items.render
 
     def write_meanwhile(*args, **kwargs):
         with sqlite3.connect(feeds.path, timeout=0) as other:
             other.execute("UPDATE feed_sources SET category_id = NULL")
         return clean(*args, **kwargs)
 
-    monkeypatch.setattr(mail_items, "clean_mail", write_meanwhile)
+    monkeypatch.setattr(mail_items, "render", write_meanwhile)
     assert feeds.poll()[0].new_entries == 1
 
 
@@ -566,7 +566,7 @@ def test_nothing_about_the_mail_reaches_the_log(feeds, conn, monkeypatch, caplog
     def clean(*args, **kwargs):
         raise ValueError("Low tide from notes@harbour.example.com https://harbour.example.com")
 
-    monkeypatch.setattr(mail_items, "clean_mail", clean)
+    monkeypatch.setattr(mail_items, "render", clean)
     sources.queue_mail(conn, feeds.source_id, "k1", b"Low tide", now=NOW)
     conn.commit()
     feeds.mail("Low tide")

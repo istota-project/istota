@@ -44,6 +44,8 @@ When a program in a chat cannot reach a site, you can ask for it there, and an a
 - **See where tasks send something.** Admin > Network access lists the sites, mail addresses and people that tasks sent to, without the contents. Admins are notified of an odd one, and a model can look for patterns, which is off by default. See docs/how-to/operate/review-task-traffic.md. ([bd401e6fa](https://github.com/istota-project/istota/commit/bd401e6fa), [3cfd5dae1](https://github.com/istota-project/istota/commit/3cfd5dae1), [8d3c08810](https://github.com/istota-project/istota/commit/8d3c08810))
 - **Ask before a web address gives something away.** With `url_checks = "hold"` in `[security.outbound]`, an address that seems to carry your data stays closed until you allow it. It is off by default. See docs/how-to/operate/review-task-traffic.md. ([a84c944c2](https://github.com/istota-project/istota/commit/a84c944c2))
 - **A page for each task.** From Admin > Logs, admins can read who a task ran for, what started it, its steps and its answer. A task in a group's room is shown only to the group's members. ([52949c2ae](https://github.com/istota-project/istota/commit/52949c2ae))
+- **Archive a chat room.** Every room's menu has Archive, which puts the room away for you alone. It no longer counts as unread or alerts you, search still finds it, and it stays under Archived until you unarchive it. See docs/reference/web-chat.md.
+- **How you read posts and briefings.** Settings > Preferences has a choice of font, size, line spacing and column width. It is stored with your account and applies on all your devices. The column width is for posts only. See docs/reference/web-interface.md.
 - **Smaller additions.** "Dismiss all" under the bell clears what needs nothing from you, Settings > Email has a choice of model for your mail, the dashboard cards show unread counts, and Admin > Users marks accounts that answer to somebody else. ([ea0365323](https://github.com/istota-project/istota/commit/ea0365323), [d5f476a43](https://github.com/istota-project/istota/commit/d5f476a43), [a8f83dcde](https://github.com/istota-project/istota/commit/a8f83dcde), [2f66e5767](https://github.com/istota-project/istota/commit/2f66e5767))
 
 ### Changed
@@ -61,11 +63,13 @@ When a program in a chat cannot reach a site, you can ask for it there, and an a
 - **Notifications are easier to read.** They have paragraphs, lists and quotes, long notes are kept whole, and more of them can be dismissed. ([089e81010](https://github.com/istota-project/istota/commit/089e81010), [95088aaba](https://github.com/istota-project/istota/commit/95088aaba), [ea0365323](https://github.com/istota-project/istota/commit/ea0365323))
 - **Money opens on all years.** The transactions, reports and revenue register were empty in a new year until something was booked. ([0ca07aa1b](https://github.com/istota-project/istota/commit/0ca07aa1b), [c4d9d012f](https://github.com/istota-project/istota/commit/c4d9d012f))
 - **Posts and files fill the screen on a phone,** with their buttons in a bar at the bottom. Every viewer has the same top and bottom, and the pages of a PDF turn with the same arrows as posts.
+- **Posts from sites are cleaned as newsletters were.** Hidden text, tracking pictures and tracking links go, emoji sent as pictures become characters, and a post of plain text has paragraphs. Nothing you have read comes back as unread.
 - **Smaller changes.** The bot's replies are plainer, count badges are smaller, the light theme has a stronger orange, the check on a seen post in Feeds is green, and the admin tables show whole names on a phone. ([8553c2834](https://github.com/istota-project/istota/commit/8553c2834), [da73c9bed](https://github.com/istota-project/istota/commit/da73c9bed), [f98e0b734](https://github.com/istota-project/istota/commit/f98e0b734), [5fc2ad3dd](https://github.com/istota-project/istota/commit/5fc2ad3dd))
 
 ### Removed
 
 - The Git token questions in setup, which now says where each user connects an account. `gitlab_reviewer_id` is no longer read. ([e32d8787c](https://github.com/istota-project/istota/commit/e32d8787c))
+- "Hide room" in a room's settings, in favour of Archive. Rooms you hid earlier are now under Archived, and no longer come back when you write in them or when an alert goes to your default room.
 
 ### Fixed
 
@@ -74,6 +78,7 @@ When a program in a chat cannot reach a site, you can ask for it there, and an a
 - The bot's browser gets through Cloudflare's check again. Korean, Thai and Hindi show as empty boxes in its screenshots, but it reads their text. ([d3219e5c6](https://github.com/istota-project/istota/commit/d3219e5c6))
 - Memory: the nightly pass reads something of every conversation of a busy day and stores each fact it finds. Facts that match your request always have room, and old notes carry their date. ([adac27a41](https://github.com/istota-project/istota/commit/adac27a41))
 - Email: your own mail on a Stalwart server can be listed again and is back in briefings, and a mail the bot sends is shown at the time it was sent. ([3e1745d37](https://github.com/istota-project/istota/commit/3e1745d37), [22d316b93](https://github.com/istota-project/istota/commit/22d316b93))
+- Email: in an answer written in Polish, Spanish or Italian, the bot no longer takes the quoted mail below it for new text. Web chat folds it behind "Show quoted text".
 - A chat left open after your session ended takes you to sign in, and a `!steer` note stays visible below the answer it was sent to. ([ab5ad6cf9](https://github.com/istota-project/istota/commit/ab5ad6cf9), [e8d079468](https://github.com/istota-project/istota/commit/e8d079468))
 - Feeds, the Garmin sync and the daily money run no longer wait for a long scheduled job, and two Monarch syncs cannot book the same transactions. ([26a317140](https://github.com/istota-project/istota/commit/26a317140))
 - Git: the bot no longer takes a repository for one of the same name on another server, and the checks on `gh` and `glab` cover every short name of a command. ([73e9de9e4](https://github.com/istota-project/istota/commit/73e9de9e4), [cc2ed72c7](https://github.com/istota-project/istota/commit/cc2ed72c7))
@@ -85,7 +90,7 @@ When a program in a chat cannot reach a site, you can ask for it there, and an a
 - Cloning and fetching from your connected Git account no longer stop with a 403 when there is much to ask for, such as a repository with many tags. Other programs in a task can also send gzip-compressed requests to a site that has one of your credentials.
 - On a phone, long choices in a dropdown no longer run into each other. ([47262a504](https://github.com/istota-project/istota/commit/47262a504))
 - Chat rooms with several people: the answer to the first message in a new room appears without a reload, and you can send while the bot works on somebody else's message. Everybody in the room now sees that it is working.
-- Feeds: newsletters are spaced evenly. Captions, pictures and section labels no longer sit right on top of the text below them, and list items stand further apart. An open post no longer has wide empty margins on a large screen.
+- Feeds: newsletters are spaced evenly. Captions, pictures and section labels no longer sit right on top of the text below them, and lists stand apart from the text, with their markers on its edge. An open post no longer has wide empty margins on a large screen.
 - Feeds: footnotes look the same in every post and newsletter, and work. A number in the text takes you to its note, and the arrow after the note takes you back.
 
 ## [0.60.0] - 2026-12-28

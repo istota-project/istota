@@ -316,6 +316,8 @@ Admin Briefings follows Groups (`routes/admin/briefings/`, `GET /admin/briefings
 
 ## Navigation unread counts
 
+**The Reading card** (`ReadingCard.svelte`, `GET` and `PUT /settings/reading`, `webui/reading_routes.py`) saves each pick at once, outside the page's draft. A `PUT` takes some of the fields and answers with the whole record. `reading.md` has the properties it sets and who reads them.
+
 `show_nav_unread_badges` is a self-editable account profile boolean, default false, carried through config, profile overlay and settings snapshot/apply. `/me` reads the saved value live. Settings → Preferences saves only changed profile fields and reloads the root identity; a failed save or identity reload leaves the last confirmed navigation preference in effect.
 
 `GET /api/nav/unread` requires the current session and returns `Cache-Control: no-store` with `{enabled, chat, briefings, feeds}`. A disabled preference returns null counts without opening content databases. `webui/nav_unread.py` collects counts in a worker thread through each module's existing user resolver and availability gate. Each failed or unavailable source is null independently. Chat composes the existing visible-room unread helpers, including first-surface cursor initialization, without provisioning rooms or advancing existing cursors. Briefings counts unread archive rows; Feeds counts unread entries across all filters and pages.

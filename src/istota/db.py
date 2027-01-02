@@ -1273,8 +1273,8 @@ def _run_migrations(conn: sqlite3.Connection) -> None:
         # Per-user "hide this room" tombstone, the whole of a hide: the
         # `room_members` row stays, since whoever hid a room still reads it.
         # Written on hide, consulted by `list_member_rooms` (excluded from the
-        # web list even while a member), and cleared on the user's own next
-        # inbound (`record_inbound`) — "re-engagement un-hides".
+        # web list even while a member), and cleared when they unarchive the
+        # room or join it anew (`add_room_member`).
         conn.execute("""
             CREATE TABLE IF NOT EXISTS room_dismissals (
                 room_token   TEXT NOT NULL REFERENCES rooms(token) ON DELETE CASCADE,
@@ -1710,6 +1710,7 @@ CREATE TABLE IF NOT EXISTS credential_task_grants (
     _migrate_egress_retire_subjects(conn)
     _migrate_departed_room_members(conn)
     _migrate_hidden_room_members(conn)
+    _migrate_archived_rooms_per_user(conn)
     _migrate_assignment_home_room(conn)
     _migrate_task_completed_at(conn)
     # And then the inbox's one-shot seed, which needs that table to exist. It
@@ -4843,13 +4844,12 @@ def update_web_chat_room(
     room_id: int,
     *,
     name: str | None = None,
-    archived: bool | None = None,
     color: str | None = None,
     listed: bool | None = None,
     push_notifications: str | None = None,
 ) -> WebChatRoom | None:
-    """Rename, (un)archive, re-tint and/or (un)list a room. Returns the updated
-    row, or None if the id is unknown.
+    """Rename, re-tint and/or (un)list a room. Returns the updated row, or None
+    if the id is unknown. `archived` is `set_room_archived_for`'s alone.
 
     `color` follows the same "None leaves it alone" contract as its neighbours,
     which leaves the **empty string** as the clear (ISSUE-433) — it is what the
@@ -4862,9 +4862,6 @@ def update_web_chat_room(
     if name is not None:
         sets.append("name = ?")
         params.append(name.strip() or "general")
-    if archived is not None:
-        sets.append("archived = ?")
-        params.append(1 if archived else 0)
     if color is not None:
         sets.append("color = ?")
         params.append(color)
@@ -4892,11 +4889,13 @@ def ensure_web_chat_handle(
     existing registry room ``token`` (used as the frontend's integer room id when
     the room originated on another surface, e.g. a Talk room surfaced in web).
     Idempotent on (user_id, token) — a shared Talk room has one handle per
-    participant (ISSUE-134). Returns the requesting user's handle."""
+    participant (ISSUE-134). A new handle takes its `archived` from the user's
+    dismissal. Returns the requesting user's handle."""
     conn.execute(
-        "INSERT OR IGNORE INTO web_chat_rooms (user_id, token, name) "
-        "VALUES (?, ?, ?)",
-        (user_id, token, name.strip() or "room"),
+        "INSERT OR IGNORE INTO web_chat_rooms (user_id, token, name, archived) "
+        "VALUES (?, ?, ?, ?)",
+        (user_id, token, name.strip() or "room",
+         int(is_room_dismissed(conn, token, user_id))),
     )
     row = conn.execute(
         "SELECT * FROM web_chat_rooms WHERE user_id = ? AND token = ?",
@@ -4921,17 +4920,13 @@ def ensure_default_web_chat_room(
     `general` beside the Talk one on a user's first web visit, since a Talk
     room's handle does not exist until that loop runs.
 
-    `default_web_room` owns which room qualifies; this adds only the creation,
-    and one thing that lookup deliberately will not do. The lookup skips a room
-    the user hid, because preferring a hidden room over a visible one is not
-    what they asked for. The fallback may still **un-hide** one: an alert has to
-    go somewhere, and putting it back in the user's own room — where they can
-    see it — beats minting a second `general` beside the one they archived, and
-    beats dropping the alert. So a user with exactly one room, hidden, gets that
-    room back rather than a duplicate.
+    `default_web_room` owns which room qualifies; this adds the handle a
+    qualifying room may not have yet, and the creation. No rung picks a room the
+    user archived, and none unarchives one: they can see their archive and undo
+    it, so it is the later decision, a configured `default_room` included.
 
-    A user whose only rooms are shared or machine-owned gets a private
-    `general`, which is the old behaviour and the right answer for delivery.
+    A user whose only rooms are archived, shared or machine-owned gets a new
+    private `general`, which the next delivery then finds.
 
     **The ladder is read under the writer lock** (ISSUE-1255). Its reads are
     plain SELECTs, which lock nothing, and its callers are in two processes and
@@ -4978,34 +4973,16 @@ def _ensure_default_web_chat_room_locked(
     if rung == "configured":
         configured = found
         room = get_room(conn, configured)
-        handle = ensure_web_chat_handle(
+        return ensure_web_chat_handle(
             conn, user_id, configured, room_display_name(room, None) or "Talk room",
         )
-        # Hiding a room you pinned is contradictory, in either of the two
-        # spellings a hide has. Both other answers are worse than undoing it:
-        # ignoring the pin is silent, and delivering into a hidden room puts the
-        # alert where the user cannot see it. Same reasoning as the un-hide in
-        # the candidate loop below, which is why `default_web_room` refuses a
-        # hidden view and leaves the recovery here, where writing is allowed.
-        if handle.archived:
-            handle = update_web_chat_room(conn, handle.id, archived=False) or handle
-        undismiss_room(conn, configured, user_id)
-        return handle
     if rung == "handle":
         return found
     if rung == "candidate":
         room = found
-        handle = ensure_web_chat_handle(
+        return ensure_web_chat_handle(
             conn, user_id, room.token, room.name or "Talk room",
         )
-        # `list_member_rooms` filters `rooms.archived` while the lookup above
-        # filters the per-user handle flag, so a room the user hid and was then
-        # re-added to (ISSUE-134) arrives here with an archived handle. Clear
-        # it, the same way the web listing does, or this returns a row the
-        # payload would report as hidden.
-        if handle.archived:
-            handle = update_web_chat_room(conn, handle.id, archived=False) or handle
-        return handle
     return create_web_chat_room(conn, user_id, "general")
 
 
@@ -5016,7 +4993,7 @@ def _default_web_room_rung(conn: sqlite3.Connection, user_id: str) -> tuple[str,
     Room)`` or ``("create", None)``. Split out so `default_web_chat_room_name`
     reads the same ladder the provisioning entry point walks.
     """
-    configured = configured_default_room(conn, user_id)
+    configured = web_default_room_pin(conn, user_id)
     if configured is not None:
         return "configured", configured
     handle = default_web_room(conn, user_id)
@@ -5055,10 +5032,11 @@ def default_web_room(
     """The room a bare ``web`` route delivers into, or None when the user has no
     room that qualifies. Creates nothing.
 
-    The user's configured `default_room` first, then the heuristic below it
-    (ISSUE-477). The rung goes on top here, unlike Talk's, because everything
-    under it is guesswork: there is no provisioned web delivery room the way
-    Talk has `alerts_channel`, so nothing above the setting has a better claim.
+    The user's configured `default_room` first, unless they archived it, then
+    the heuristic below it (ISSUE-477). The rung goes on top here, unlike
+    Talk's, because everything under it is guesswork: there is no provisioned
+    web delivery room the way Talk has `alerts_channel`, so nothing above the
+    setting has a better claim.
 
     Oldest handle first, not activity order: a delivery target that moves when
     you speak in a room is the surprise this is meant to remove, and the daemon
@@ -5074,14 +5052,12 @@ def default_web_room(
     same unfiltered rule, kept separate because it must not provision; it calls
     this now.
     """
-    if configured_default_room(conn, user_id) is not None:
+    if web_default_room_pin(conn, user_id) is not None:
         # A pinned room short-circuits the heuristic whether or not it has a
-        # usable view here, and `None` is the honest answer when it does not.
+        # view here yet, and `None` is the honest answer when it does not.
         # Falling through would deliver into a room the user did not choose, and
         # this function may not write, so it cannot make the view itself —
-        # `ensure_default_web_chat_room` does that. Same contract as
-        # `_room_for_destination`, which "answers None where delivery would
-        # invent or resurface a room".
+        # `ensure_default_web_chat_room` does that.
         token = configured_delivery_room(conn, user_id, "web")
         if token is None:
             return None
@@ -5103,10 +5079,9 @@ def configured_default_room(conn: sqlite3.Connection, user_id: str) -> str | Non
     (ISSUE-477, multiplayer Stage 15).
 
     Surface-agnostic, and the raw read of the column. `configured_delivery_room`
-    is the surface-aware wrapper and the one the two resolvers call; this half
-    has exactly one other caller, `ensure_default_web_chat_room`, which needs
-    the token *before* the room has a view on web — the one case where minting
-    that view is the right answer rather than falling back.
+    is the surface-aware wrapper and the one the two resolvers call;
+    `web_default_room_pin` is this less an archived room, for the callers that
+    need the token *before* the room has a view on web.
 
     Two arms: `_live_room` — the core shared with `visible_room` — and any
     membership. Two of `_usable_as_delivery_default`'s arms are dropped, for
@@ -5114,8 +5089,9 @@ def configured_default_room(conn: sqlite3.Connection, user_id: str) -> str | Non
     machine-owned channel room. That keeps a *guess* out of somewhere
     embarrassing, the picker offers the class marked, and the whole point of
     this setting is that the answer is no longer a guess. **A view concern, so
-    checked one level down:** a room the user hid — see `_live_room` for why the
-    dismissal arm sits where it does (ISSUE-479).
+    checked one level down:** a room the user archived, which Talk still
+    delivers to — see `_live_room` for why the dismissal arm sits where it does
+    (ISSUE-479).
 
     What is left is the room being unusable: gone, archived, not the user's, or
     **read by somebody else** (`others_read_room`). That last arm was once in the
@@ -5125,15 +5101,9 @@ def configured_default_room(conn: sqlite3.Connection, user_id: str) -> str | Non
     the room's other readers. It is also the arm a pin can trip after it was
     set, by a second member joining.
 
-    **These four arms are terminal, and that is what separates them from the
-    ones above.** When one fails the pin is dead: the caller falls back to the
-    heuristic and the room the user chose is quietly never used again. The
-    dismissal and archived-handle arms in `configured_delivery_room`'s web arm
-    are recoverable by design, because `ensure_default_web_chat_room` un-hides
-    the room on the next delivery — a pin that trips one of those is working
-    rather than broken. `web_app._ignored_default_room_pin` marks exactly this
-    half in the settings page, and marking the recoverable half would be a false
-    alarm. That function's docstring carries the third case, which is neither.
+    When one of these four arms fails the pin is dead on every surface: the
+    caller falls back to the heuristic. `web_app._ignored_default_room_pin`
+    marks that in the settings page, and an archived pin with it.
 
     A configured room that is gone falls back to the heuristic rather than being
     recreated. The user pointed at a room, and inventing a different one under
@@ -5164,6 +5134,16 @@ def configured_default_room(conn: sqlite3.Connection, user_id: str) -> str | Non
     return token
 
 
+def web_default_room_pin(conn: sqlite3.Connection, user_id: str) -> str | None:
+    """`configured_default_room`, unless ``user_id`` archived the room: the pin a
+    bare ``web`` delivery honours. The setting is kept and works again once the
+    room is unarchived. Talk has no archive, so its delivery does not ask this."""
+    token = configured_default_room(conn, user_id)
+    if token is None or is_room_dismissed(conn, token, user_id):
+        return None
+    return token
+
+
 def configured_delivery_room(
     conn: sqlite3.Connection, user_id: str, surface: str,
 ) -> str | None:
@@ -5173,10 +5153,9 @@ def configured_delivery_room(
     **The one surface-aware reader of `user_profiles.default_room`**, called by
     the two resolvers that already exist — `default_web_room` on web,
     `notifications.resolve_conversation_token` on Talk — and by nothing else.
-    (`configured_default_room` beneath it is the raw read, with one further
-    caller; see its docstring.) A per-surface pair of columns would be two
-    settings for one question and would drift; a third resolver would be the
-    parallel path this issue exists to avoid.
+    (`configured_default_room` beneath it is the raw read.) A per-surface pair
+    of columns would be two settings for one question and would drift; a third
+    resolver would be the parallel path this issue exists to avoid.
 
     Returns the ref the surface actually addresses, which is not the same string
     on both: on web the canonical token *is* the room's id, while a `talk:` leaf
@@ -5187,36 +5166,28 @@ def configured_delivery_room(
 
     "Has a view" is per surface because the two are stored differently: web's is
     the user's own `web_chat_rooms` handle, Talk's is the room's binding. Web
-    additionally asks that the view be *usable* — a handle the user archived or
-    a room they dismissed is one they cannot see, and neither this nor
-    `default_web_room` may write, so the answer here is None and the recovery is
-    `ensure_default_web_chat_room`'s. Talk has no per-user view state to check.
+    also asks that the user has not archived the room (`web_default_room_pin`).
+    Talk has no per-user view state to check.
 
-    **Three kinds of `None` leave this function and only one of them is a
-    fault** (ISSUE-479). The two *web view* arms — the room is dismissed, the
-    handle is archived or absent — are **recoverable**: the next delivery
-    through `ensure_default_web_chat_room` un-hides the room and clears the
-    dismissal, so a pin that trips one is working. The **has-no-view** arms are
-    neither recoverable nor a fault — they are the surface asymmetry two
-    paragraphs up, and a web-only room refusing a bare `talk` is this setting
-    behaving as specified. Nothing repairs those: the writer is web-only and
-    mints no `talk` binding, which only the promote button writes (ISSUE-401).
-    Terminal *and* a fault is `configured_default_room`'s four arms beneath,
-    and that is the set the settings page marks — see
-    `web_app._ignored_default_room_pin`. Do not read a `None` from here as
-    benign on its own; which arm answered decides.
+    **A `None` from here does not say which arm answered** (ISSUE-479). A dead
+    or archived pin is one `web_app._ignored_default_room_pin` marks in the
+    settings page. A pin with no view on the surface is no fault: a room with no
+    web handle yet gets one at the next delivery, and a web-only room refusing a
+    bare `talk` is this setting behaving as specified, since only the promote
+    button writes a `talk` binding (ISSUE-401).
     """
-    token = configured_default_room(conn, user_id)
-    if token is None:
-        return None
     if surface == "web":
-        if is_room_dismissed(conn, token, user_id):
+        token = web_default_room_pin(conn, user_id)
+        if token is None:
             return None
         for handle in list_web_chat_rooms(conn, user_id, include_archived=False):
             if handle.token == token:
                 return token
         return None
     if surface == "talk":
+        token = configured_default_room(conn, user_id)
+        if token is None:
+            return None
         return talk_refs_for_member(conn, user_id).get(token) or None
     return None
 
@@ -5237,30 +5208,28 @@ def channel_room_tokens(conn: sqlite3.Connection, user_id: str) -> set[str]:
 
 def _live_room(conn: sqlite3.Connection, token: str) -> "Room | None":
     """``token``'s registry row when the room exists and is not archived, else
-    ``None``. The shared core of the four predicates below (ISSUE-479).
+    ``None``. The shared core of the predicates around it (ISSUE-479).
 
-    Four of them answer some form of "can this room be delivered to" —
-    `visible_room`, `_usable_as_delivery_default`, `configured_default_room` and
-    `configured_delivery_room` — and this pair of tests is the whole of what they
-    share: every one wants it and none of them disagrees about it. It was written
-    out twice before, and held in agreement by comments cross-referencing each
-    other, which is the failure ISSUE-473 was filed about re-forming one level up.
+    Each answers some form of "can this room be delivered to" or "opened" —
+    `visible_room`, `openable_room`, `_usable_as_delivery_default`,
+    `configured_default_room` and the two wrappers over it — and this pair of
+    tests is the whole of what they share: every one wants it and none of them
+    disagrees about it. It was written out twice before, and held in agreement by
+    comments cross-referencing each other, which is the failure ISSUE-473 was
+    filed about re-forming one level up.
 
     Deliberately the *whole* of the shared part. Two arms stay out:
 
     - **Dismissal**, which is the decision ISSUE-479 existed to make.
-      `visible_room` counts a hide, because "can this user open it" is the
-      question the picker needs answered. The configured pin does not: a hide is
-      a fact about the *web sidebar's view* of a room, so it is asked one level
-      down in `configured_delivery_room` and undone by
-      `ensure_default_web_chat_room`. Two things depend on that placement — Talk
-      has no dismissal at all, so a room hidden in web must still answer a bare
-      `talk`, and the pin outranks the hide as the more recent deliberate act.
-      Folding it in here would break both at once.
+      `visible_room` counts an archive, because "is it in this user's main list"
+      is the question the picker needs answered. `openable_room` does not, since
+      an archived room still opens. The configured pin does not either: Talk has
+      no archive, so a room archived in web must still answer a bare `talk`, and
+      only the web side asks, one level down in `web_default_room_pin`.
     - **Membership**, because the callers that ask want different answers: sole
       membership for `_usable_as_delivery_default`, any membership for
-      `configured_default_room`, and `visible_room` does not ask at all. Three
-      questions that happen to touch one table.
+      `configured_default_room` and `openable_room`, and `visible_room` does not
+      ask at all. Three questions that happen to touch one table.
 
     Takes no ``user_id``: both tests are facts about the room rather than about
     anyone's view of it, which is what keeps this a core rather than a predicate
@@ -5276,12 +5245,13 @@ def _live_room(conn: sqlite3.Connection, token: str) -> "Room | None":
 def visible_room(
     conn: sqlite3.Connection, user_id: str, token: str,
 ) -> "Room | None":
-    """``token``'s registry row when ``user_id`` can still open the room, else
-    ``None``. Membership is the caller's question, not this one's.
+    """``token``'s registry row when the room is live and ``user_id`` has not
+    archived it, else ``None``. Membership is the caller's question, not this
+    one's. A link asks `openable_room`, which lets an archived room through.
 
-    The same three tests `list_member_rooms` — the sidebar's own query — applies
-    for a single token: the row exists (its `JOIN` on `rooms`), `archived = 0`,
-    and no `room_dismissals` tombstone. The first two are `_live_room`'s, shared
+    The same three tests `list_member_rooms` applies by default, for a single
+    token: the row exists (its `JOIN` on `rooms`), `archived = 0`, and no
+    `room_dismissals` tombstone. The first two are `_live_room`'s, shared
     with the configured pin; the dismissal is this predicate's own, and
     `_live_room`'s docstring says why it stays here rather than moving down.
     Two of the three have a live producer:
@@ -5292,8 +5262,8 @@ def visible_room(
       `room_members` row alone — so the room is invisible in web and dead on
       Talk while every handle-shaped test still passes it, and `deliver` writes
       into it perfectly happily. This is the one ISSUE-478 was filed on.
-    - **A room the user hid.** `dismiss_room` keeps the membership, so
-      membership alone cannot say a room is hidden.
+    - **A room the user archived.** `dismiss_room` keeps the membership, so
+      membership alone cannot say so.
     - **A room that no longer exists** has no producer, and the guard is
       defence in depth rather than a case anything reaches: `delete_room` takes
       `room_members`, `room_dismissals` and *every* participant's handle with
@@ -5316,6 +5286,16 @@ def visible_room(
     return room
 
 
+def openable_room(
+    conn: sqlite3.Connection, user_id: str, token: str,
+) -> "Room | None":
+    """``token``'s registry row when ``user_id`` is a member of a live room,
+    archived by them or not, else ``None``: whether a link may lead there."""
+    if not is_room_member(conn, token, user_id):
+        return None
+    return _live_room(conn, token)
+
+
 def _usable_as_delivery_default(
     conn: sqlite3.Connection, user_id: str, token: str, channels: set[str],
 ) -> bool:
@@ -5323,7 +5303,7 @@ def _usable_as_delivery_default(
 
     Seven exclusions, each about the room being written to unprompted. Three of
     them are `visible_room`'s — the room exists, is not archived, and the user
-    has not hidden it — and are shared with the picker. The others are the
+    has not archived it — and are shared with the picker. The others are the
     ones that separate an *implicit* default from a room a user may pin:
 
     - **A room somebody else reads.** A shared Talk room is one other people are
@@ -5370,12 +5350,9 @@ def _default_room_candidates(
     remove. `created_at` then `token`, so the order is total.
 
     The exclusions are `_usable_as_delivery_default`'s, shared with
-    `default_web_room`. The two lists still differ on one axis, deliberately:
-    this one is drawn from the registry (`rooms.archived`) while the lookup is
-    drawn from the per-user handles (`web_chat_rooms.archived`), so a room the
-    user hid is absent from the lookup and present here. That is what lets the
-    fallback un-hide the user's own room rather than mint a second one — see
-    `ensure_default_web_chat_room`.
+    `default_web_room`, so a room the user archived is in neither. The two lists
+    differ on one axis: this one is drawn from the registry and the lookup from
+    the per-user handles, so a room with no web view yet is only here.
     """
     channels = channel_room_tokens(conn, user_id)
     candidates = [
@@ -6017,12 +5994,17 @@ def _invalidate_room_location_shares(
 
 def add_room_member(
     conn: sqlite3.Connection, room_token: str, user_id: str,
-    *, acknowledged: bool = False,
+    *, acknowledged: bool = False, keep_archived: bool = False,
 ) -> None:
     """Idempotently record that `user_id` is a participant in `room_token`.
 
     A member reads the room, so a new one grows its audience, which is recorded
     unless `acknowledged` — see `note_audience_join`.
+
+    An archive from an earlier stay ends with the join, unless `keep_archived`,
+    which is for giving back a member row that hiding took. For somebody on the
+    roster already nothing changes, so neither their own messages nor being
+    added again unarchives the room.
 
     A joiner's web cursor is seeded at the room's history, the rule the sidebar
     applies on first listing, so the push badge agrees with it before any
@@ -6037,6 +6019,8 @@ def add_room_member(
         (room_token, user_id),
     )
     if joining:
+        if not keep_archived:
+            set_room_archived_for(conn, room_token, user_id, False)
         if room_max_message_id(conn, room_token):
             initialize_room_read_state(conn, room_token, "web", user_id)
         _invalidate_room_location_shares(conn, room_token)
@@ -6138,10 +6122,10 @@ def shares_room_with(conn: sqlite3.Connection, user_a: str, user_b: str) -> bool
 
 
 def dismiss_room(conn: sqlite3.Connection, room_token: str, user_id: str) -> None:
-    """Tombstone a room as hidden for `user_id` (the web hide action). They stay
-    a member, and so one of the room's readers; `list_member_rooms` excludes a
-    dismissed room whatever the membership. Cleared by
-    `undismiss_room` (the user's own next inbound)."""
+    """Tombstone a room as archived for `user_id`. They stay a member, and so
+    one of the room's readers; `list_member_rooms` excludes a dismissed room
+    whatever the membership. Cleared by `undismiss_room`. The web routes go
+    through `set_room_archived_for`, which keeps the handle in step."""
     room_token = _canonical_room_token(conn, room_token, cross_surface=False)
     conn.execute(
         "INSERT OR IGNORE INTO room_dismissals (room_token, user_id) VALUES (?, ?)",
@@ -6150,8 +6134,8 @@ def dismiss_room(conn: sqlite3.Connection, room_token: str, user_id: str) -> Non
 
 
 def undismiss_room(conn: sqlite3.Connection, room_token: str, user_id: str) -> None:
-    """Clear a hide tombstone — re-engagement un-hides (called from
-    `record_inbound` on the sender's own message)."""
+    """Clear the tombstone alone. Call `set_room_archived_for`, which keeps the
+    handle in step."""
     room_token = _canonical_room_token(conn, room_token, cross_surface=False)
     conn.execute(
         "DELETE FROM room_dismissals WHERE room_token = ? AND user_id = ?",
@@ -6166,6 +6150,54 @@ def is_room_dismissed(conn: sqlite3.Connection, room_token: str, user_id: str) -
         (room_token, user_id),
     ).fetchone()
     return row is not None
+
+
+def archived_rooms_for_member(
+    conn: sqlite3.Connection, user_id: str,
+) -> dict[str, str]:
+    """Canonical token -> when `user_id` archived the room, in SQLite's format.
+
+    Every dismissal of theirs, a room they have left included: the caller holds
+    the rooms, as with `talk_refs_for_member`.
+    """
+    rows = conn.execute(
+        "SELECT room_token, dismissed_at FROM room_dismissals WHERE user_id = ?",
+        (user_id,),
+    ).fetchall()
+    return {row["room_token"]: row["dismissed_at"] for row in rows}
+
+
+def set_room_archived_for(
+    conn: sqlite3.Connection, room_token: str, user_id: str, archived: bool,
+) -> bool:
+    """Archive or unarchive a room for one person. True if it changed.
+
+    The dismissal is the fact and `web_chat_rooms.archived` the copy of it on
+    the person's handle. Nobody else's view of the room changes, and neither
+    does `rooms.archived`, which says the room is dead on its surface
+    (`set_room_archived`).
+
+    Unarchiving moves their web read cursor to the newest message, or all that
+    was said meanwhile would arrive as unread at once.
+    """
+    room_token = _canonical_room_token(conn, room_token, cross_surface=False)
+    changed = is_room_dismissed(conn, room_token, user_id) != archived
+    if archived:
+        dismiss_room(conn, room_token, user_id)
+    else:
+        undismiss_room(conn, room_token, user_id)
+    refs = _room_ref_tokens(conn, room_token, include_surface_refs=False)
+    placeholders = ", ".join("?" for _ in refs)
+    conn.execute(
+        "UPDATE web_chat_rooms SET archived = ?, updated_at = datetime('now') "
+        f"WHERE user_id = ? AND archived != ? AND token IN ({placeholders})",
+        (int(archived), user_id, int(archived), *refs),
+    )
+    if changed and not archived:
+        advance_room_read_state(
+            conn, room_token, "web", room_max_message_id(conn, room_token), user_id,
+        )
+    return changed
 
 
 def list_room_members(conn: sqlite3.Connection, room_token: str) -> list[str]:
@@ -6200,13 +6232,14 @@ def count_room_messages(conn: sqlite3.Connection, room_token: str) -> int:
 
 
 def note_member_turn(conn: sqlite3.Connection, room_token: str, user_id: str) -> bool:
-    """An istota user spoke in this room: make them a member and clear their hide.
+    """An istota user spoke in this room: make them a member.
 
     Every sender is a member, so a shared room surfaces in each participant's
-    web list (ISSUE-134), and re-engagement un-hides — the sender's own
-    tombstone only, never a co-member's. One helper because two paths reach it:
-    `record_inbound` for every stored turn, and the Talk poller for a turn it
-    consumes before ingest (a `!command`, a confirmation answer).
+    web list (ISSUE-134). A member who archived it keeps it archived, whatever
+    they write there; only a new join ends that (`add_room_member`). One helper
+    because two paths reach it: `record_inbound` for every stored turn, and the
+    Talk poller for a turn it consumes before ingest (a `!command`, a
+    confirmation answer).
 
     False, writing nothing, when the room refuses them (`group_room_admits`):
     speaking in a group-owned room never brings back someone the group
@@ -6215,7 +6248,6 @@ def note_member_turn(conn: sqlite3.Connection, room_token: str, user_id: str) ->
     if not group_room_admits(conn, room_token, user_id):
         return False
     add_room_member(conn, room_token, user_id)
-    undismiss_room(conn, room_token, user_id)
     return True
 
 
@@ -6225,15 +6257,13 @@ def add_web_room_member(
 ) -> bool:
     """Make an istota user a member of a web room by the creator's act; True if new.
 
-    Three writes, because each answers a different reader: the membership row
-    puts the room in their sidebar, clearing their hide tombstone keeps a stale
-    one from hiding it again, and a present `principal` web participant row
-    counts them in the room's audience before they have said anything.
+    Two writes, because each answers a different reader: the membership row
+    puts the room in their sidebar, and a present `principal` web participant
+    row counts them in the room's audience before they have said anything.
     """
     room_token = _canonical_room_token(conn, room_token, cross_surface=False)
     added = not _on_room_roster(conn, room_token, user_id)
     add_room_member(conn, room_token, user_id, acknowledged=True)
-    undismiss_room(conn, room_token, user_id)
     upsert_room_participant(
         conn, room_token=room_token, surface="web", surface_ref=user_id,
         kind="principal", user_id=user_id, display_name=display_name,
@@ -7096,7 +7126,7 @@ def list_member_rooms(
     include_dismissed: bool = False,
 ) -> list[Room]:
     """Rooms `user_id` is a member of, **most recently active first**. This is
-    the visibility query for the web room list (ISSUE-134) — it replaces the
+    the query behind the web room list (ISSUE-134) — it replaces the
     single-owner `list_rooms`, so a shared Talk room surfaces for every
     participant — and it is also the order the sidebar renders in, so the room
     someone just spoke in is at the top.
@@ -7109,16 +7139,14 @@ def list_member_rooms(
     its own creation time, so a brand-new room still sorts above a stale one.
     Ties break on creation time, then token, so the order is total.
 
-    A room the user has hidden (`room_dismissals` tombstone) is excluded even
-    while they remain a member, which hiding leaves them.
-
-    `include_dismissed` lifts that last exclusion, and it exists for a caller
-    asking a different question from the sidebar's: **does a room of this name
-    already exist**, which the `nextcloud talk create` guard asks before it
-    refuses a duplicate (ISSUE-509). A hidden room is hidden, not gone — it
-    keeps its bindings and delivery into it still works — so answering "no" for
-    one is how the duplicate-room incident reproduces itself one user action
-    over. Every visibility caller wants the default."""
+    A room the user has archived (`room_dismissals` tombstone) is excluded even
+    while they remain a member, which archiving leaves them. `include_dismissed`
+    lifts that, for a caller that asks about membership or whether the room
+    exists rather than what is in the main list: the `nextcloud talk create`
+    guard against a duplicate (ISSUE-509), a credential grant's rooms, and the
+    web room list itself, which sends an archived room with a flag
+    (`archived_rooms_for_member`). A caller that counts, alerts or picks a room
+    to show wants the default."""
     sql = (
         "SELECT r.*, COALESCE(("
         "  SELECT msg.created_at FROM messages msg "
@@ -7162,6 +7190,9 @@ def list_rooms(
 
 
 def set_room_archived(conn: sqlite3.Connection, token: str, archived: bool) -> None:
+    """Mark a room dead on its surface, or alive again, for everybody in it: the
+    bot left the conversation, or a WhatsApp group lost its host. A person's own
+    archive is `set_room_archived_for`."""
     cur = conn.execute(
         "UPDATE rooms SET archived = ? WHERE token = ? AND archived != ?",
         (1 if archived else 0, token, 1 if archived else 0),
@@ -9216,16 +9247,20 @@ _CROSS_ROOM_FROM = (
     # renders muted rather than dropping.
     "LEFT JOIN messages p ON p.id = m.reply_to_message_id "
 )
+_CROSS_ROOM_ARCHIVED = (
+    "EXISTS (SELECT 1 FROM room_dismissals d "
+    "  WHERE d.room_token = m.room_token AND d.user_id = :user) "
+)
 # System rows (alerts / logs / web-routed notifications) render in the
 # aggregate views and stream too — count_unread_messages counts them, so
 # Unread (and the live unread badge) must show them.
-_CROSS_ROOM_WHERE = (
-    "WHERE NOT EXISTS (SELECT 1 FROM room_dismissals d "
-    "  WHERE d.room_token = m.room_token AND d.user_id = :user) "
-    f"AND ({TRANSCRIPT_SURFACE_FILTER} OR m.role = 'system') "
+# No archive test in this half: the search shows an archived room's rows, marked.
+_CROSS_ROOM_WHERE_ARCHIVED_TOO = (
+    f"WHERE ({TRANSCRIPT_SURFACE_FILTER} OR m.role = 'system') "
     f"AND {web_shows_row_sql('m')} "
     f"AND {group_room_admits_sql('r', ':user')} "
 )
+_CROSS_ROOM_WHERE = _CROSS_ROOM_WHERE_ARCHIVED_TOO + "AND NOT " + _CROSS_ROOM_ARCHIVED
 
 
 def count_starred_messages_by_room(
@@ -9465,7 +9500,9 @@ def search_messages(
     offset: int,
     exclude_tokens: set[str] | frozenset[str],
 ) -> list[dict]:
-    """Ranked transcript matches in the same room scope as the All pane."""
+    """Ranked transcript matches in the room scope of the All pane, and in the
+    rooms the user archived, whose rows have ``archived`` set. For the web
+    search alone: nothing a task reads comes from here."""
     from istota.lib.text_match import MARK_OPEN, markers_to_offsets
 
     sql = (
@@ -9474,9 +9511,10 @@ def search_messages(
         + ", snippet(messages_fts, 1, char(57344), char(57345), '…', 24) AS title_snippet "
         + ", (SELECT count(*) > 1 FROM room_members members "
         + "   WHERE members.room_token = m.room_token) AS shared "
+        + ", " + _CROSS_ROOM_ARCHIVED + "AS archived "
         + _CROSS_ROOM_FROM
         + "JOIN messages_fts ON messages_fts.rowid = m.id "
-        + _CROSS_ROOM_WHERE
+        + _CROSS_ROOM_WHERE_ARCHIVED_TOO
         + "AND messages_fts MATCH :match "
     )
     if exclude_tokens:
@@ -10605,7 +10643,8 @@ def _migrate_hidden_room_members(conn: sqlite3.Connection) -> None:
                     known = room.user_id == user_id or "web" in on or on.get("talk")
                 if not known:
                     continue
-                add_room_member(conn, token, user_id, acknowledged=True)
+                add_room_member(
+                    conn, token, user_id, acknowledged=True, keep_archived=True)
                 # Rosters synced since the hide recorded a non-member as a guest.
                 conn.execute(
                     "UPDATE room_participants SET kind = 'principal' "
@@ -10623,6 +10662,63 @@ def _migrate_hidden_room_members(conn: sqlite3.Connection) -> None:
 
     conn.execute(
         "INSERT OR IGNORE INTO _migration_state (name) VALUES ('hidden_room_members_v1')"
+    )
+
+
+def _migrate_archived_rooms_per_user(conn: sqlite3.Connection) -> None:
+    """Turn a creator's archive of a web room into their own, and nobody else's.
+
+    Archiving a web room one had made used to set `rooms.archived`, which took
+    it from every member. That flag means the room is dead on its surface, and
+    nothing else set it on a web room outside WhatsApp, so there it becomes the
+    creator's dismissal and is cleared. Then each handle's `archived` is set
+    from its person's dismissal, since the two were not written together.
+
+    After `_migrate_hidden_room_members`, which reads dismissals. Once, under
+    `archived_rooms_per_user_v1`; both halves can be repeated after a failure.
+    """
+    try:
+        if conn.execute(
+            "SELECT 1 FROM _migration_state WHERE name = 'archived_rooms_per_user_v1'"
+        ).fetchone():
+            return
+    except sqlite3.OperationalError:
+        return
+
+    try:
+        rooms = conn.execute(
+            "SELECT r.token, r.user_id FROM rooms r "
+            "WHERE r.origin = 'web' AND r.archived = 1 "
+            "AND NOT EXISTS (SELECT 1 FROM room_bindings b "
+            "  WHERE b.room_token = r.token AND b.surface = 'whatsapp')"
+        ).fetchall()
+        for room in rooms:
+            if _on_room_roster(conn, room["token"], room["user_id"]):
+                dismiss_room(conn, room["token"], room["user_id"])
+            set_room_archived(conn, room["token"], False)
+
+        handles = 0
+        for handle in conn.execute(
+            "SELECT id, user_id, token, archived FROM web_chat_rooms"
+        ).fetchall():
+            archived = is_room_dismissed(conn, handle["token"], handle["user_id"])
+            if bool(handle["archived"]) != archived:
+                conn.execute(
+                    "UPDATE web_chat_rooms SET archived = ? WHERE id = ?",
+                    (int(archived), handle["id"]),
+                )
+                handles += 1
+    except sqlite3.OperationalError as e:
+        logger.warning("archived rooms per person migration failed, will retry: %s", e)
+        return
+
+    if rooms or handles:
+        logger.warning(
+            "archived rooms are now per person: %d room(s) archived for their creator "
+            "alone, %d web handle(s) corrected", len(rooms), handles,
+        )
+    conn.execute(
+        "INSERT OR IGNORE INTO _migration_state (name) VALUES ('archived_rooms_per_user_v1')"
     )
 
 

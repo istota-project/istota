@@ -32,4 +32,26 @@ describe('ViewFilters', () => {
     expect(onselect).not.toHaveBeenCalled();
     expect(event.defaultPrevented).toBe(false);
   });
+
+  it('has an Archived entry, last and with its count, only where the page gives one', async () => {
+    const names = () => screen.getAllByRole('link').map((a) => a.textContent?.trim() ?? '');
+    render(ViewFilters, { current: null, href, onselect: () => {} });
+    expect(names().some((name) => name.startsWith('Archived'))).toBe(false);
+    cleanup();
+
+    const onselect = vi.fn();
+    render(ViewFilters, { current: 'archived', href, onselect, archived: 2 });
+    const entry = screen.getByRole('link', { name: /^Archived/ });
+    expect(names().at(-1)).toMatch(/^Archived/);
+    expect(entry).toHaveAttribute('href', '/istota/chat/?view=archived');
+    expect(entry).toHaveAttribute('aria-current', 'page');
+    expect(entry.querySelector('[title="2 archived"]')).toHaveTextContent('2');
+    await fireEvent.click(entry);
+    expect(onselect).toHaveBeenCalledWith('archived');
+  });
+
+  it('keeps the Archived entry when nothing is archived', () => {
+    render(ViewFilters, { current: null, href, onselect: () => {}, archived: 0 });
+    expect(screen.getByRole('link', { name: 'Archived' })).toBeInTheDocument();
+  });
 });

@@ -23,7 +23,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Literal
 
 from istota.feeds import sources
-from istota.feeds.mail.clean import MAX_INPUT_CHARS, Cleaned, clean_mail
+from istota.feeds.image_urls import extract_images, image_identity, stored_fields
 from istota.feeds.mail.identity import (
     Headers, Identity, label_identity, mail_identity, skip_reason,
 )
@@ -31,10 +31,11 @@ from istota.feeds.models import (
     DEFAULT_BACKOFF_MAX_MINUTES, DEFAULT_JITTER_FRACTION, GROUP_BY_LABEL, FetchedItem,
     SourcePollResult, SourceRecord,
 )
-from istota.feeds.poller import (
-    BodyFields, _backoff_interval, _rate_limit_interval, _schedule, body_fields,
-)
-from istota.feeds.sanitize import extract_images, image_identity
+from istota.feeds.poller import _backoff_interval, _rate_limit_interval, _schedule
+from istota.reading.clean import MAX_INPUT_CHARS
+from istota.reading.profiles import NEWSLETTER
+from istota.reading.render import Body, Options, render
+from istota.reading.sanitize import sanitize_html
 
 logger = logging.getLogger("istota.feeds.mail")
 
@@ -167,18 +168,21 @@ def read_mail(
     )
     if skipped:
         return NoIssue(skipped)
-    cleaned, body = _clean(
-        html, text, own_address=own_address, subject=subject,
+    reading = render(Body(html, text), Options(
+        NEWSLETTER,
+        subject=subject,
+        own_address=own_address,
         list_post=(headers.get("list-post") or [None])[0],
-    )
+    ))
+    body = stored_fields(reading.html)
     by_label = source.group_by == GROUP_BY_LABEL
     author = " ".join(sender_name.split())
     return Issue(
-        identity=label_identity(source.label_name) if by_label else mail_identity(headers, cleaned.text),
+        identity=label_identity(source.label_name) if by_label else mail_identity(headers, reading.text),
         item=FetchedItem(
             guid=guid,
             title=" ".join(subject.split()),
-            url=cleaned.web_url or fallback_url,
+            url=reading.web_url or fallback_url,
             # The one place the sender shows when the feed is not theirs alone.
             author=author or (sender if by_label else None) or None,
             content_html=body.content_html,
@@ -186,18 +190,8 @@ def read_mail(
             image_urls=body.image_urls,
             published_at=received_at,
         ),
-        text=cleaned.text,
+        text=reading.text,
     )
-
-
-def _clean(
-    html: str, text: str, *, own_address: str, subject: str, list_post: str | None,
-) -> tuple[Cleaned, BodyFields]:
-    """The one place a mail's body is cleaned, and what of it is stored."""
-    cleaned = clean_mail(
-        html, text, own_address=own_address, subject=subject, list_post=list_post,
-    )
-    return cleaned, body_fields(cleaned.html)
 
 
 def settle(
@@ -244,7 +238,8 @@ def _without_logo(conn: sqlite3.Connection, feed_id: int, item: FetchedItem) -> 
     for _ in range(LOGO_PICTURES):
         if not item.image_urls or image_identity(item.image_urls[0]) not in shown:
             break
-        body = body_fields(item.content_html)
+        # Sanitized again for the blank lines the last one left on top.
+        body = stored_fields(sanitize_html(item.content_html))
         item = replace(
             item, content_html=body.content_html, content_text=body.content_text,
             image_urls=body.image_urls,

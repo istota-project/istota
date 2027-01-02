@@ -17,7 +17,7 @@ from urllib.parse import quote
 import requests
 
 from istota.feeds.models import FeedRateLimited, FetchedItem, retry_after_from_headers
-from istota.feeds.sanitize import dedupe_image_variants
+from istota.feeds.image_urls import dedupe_image_variants
 from istota.sandbox import vpn_session
 from istota.sandbox.vpn_route import VpnRoute
 

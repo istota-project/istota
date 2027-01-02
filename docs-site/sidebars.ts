@@ -732,6 +732,7 @@ const sidebars: SidebarsConfig = {
             'development/internals/location',
             'development/internals/health',
             'development/internals/feeds',
+            'development/internals/reading',
           ],
         },
       ],

@@ -910,15 +910,18 @@ class TestHidingARoomTheGroupRuns:
         assert resp.status_code == 200
         assert _room_row(config, token) is None
 
-    @pytest.mark.parametrize("how", ["delete", "archive"])
-    async def test_a_linked_room_is_still_the_creators(self, client, config, room, how):
+    async def test_a_linked_room_is_still_the_creators_to_delete(self, client, config, room):
         token, _ = _app_room(config, "whatsapp", run=False)
-        if how == "delete":
-            await self._request(client, config, token, "alice", "DELETE")
-            assert _room_row(config, token) is None
-        else:
-            await self._request(client, config, token, "alice", "PATCH", json={"archived": True})
-            assert _room_row(config, token).archived
+        await self._request(client, config, token, "alice", "DELETE")
+        assert _room_row(config, token) is None
+
+    async def test_archiving_a_linked_room_leaves_the_bot_answering(self, client, config, room):
+        """`rooms.archived` would stop it in the WhatsApp group."""
+        token, _ = _app_room(config, "whatsapp", run=False)
+        await self._request(client, config, token, "alice", "PATCH", json={"archived": True})
+        assert not _room_row(config, token).archived
+        with db.get_db(config.db_path) as conn:
+            assert db.is_room_dismissed(conn, token, "alice")
 
 
 # ---------------------------------------------------------------------------

@@ -550,14 +550,14 @@ def test_a_server_that_refuses_every_message_is_an_error_of_its_own(feeds, serve
 
 
 def test_a_message_that_cannot_be_cleaned_is_tried_again(feeds, server, monkeypatch):
-    clean = mail_items.clean_mail
+    clean = mail_items.render
 
-    def fail(*args, **kwargs):
-        if kwargs["subject"] == "Issue 1":
+    def fail(body, options):
+        if options.subject == "Issue 1":
             raise ValueError("Issue 1")
-        return clean(*args, **kwargs)
+        return clean(body, options)
 
-    monkeypatch.setattr(mail_items, "clean_mail", fail)
+    monkeypatch.setattr(mail_items, "render", fail)
     _issues(server, 2)
     [result] = feeds.poll()
     assert result.reason is None and feeds.titles() == ["Issue 2"]
@@ -637,10 +637,10 @@ def test_the_sources_settings_are_asked_as_for_a_label(feeds, server):
 
 def test_the_address_the_cleaning_looks_for_is_the_accounts(feeds, servers, monkeypatch):
     """Its sending address, or the user name it signs in with when it has none."""
-    asked, clean = [], mail_items.clean_mail
+    asked, clean = [], mail_items.render
     monkeypatch.setattr(
-        mail_items, "clean_mail",
-        lambda *a, **k: (asked.append(k["own_address"]), clean(*a, **k))[1])
+        mail_items, "render",
+        lambda body, options: (asked.append(options.own_address), clean(body, options))[1])
     feeds.add("Newsletters", "home")
     for server in servers.values():
         _issues(server, 1)
@@ -688,13 +688,13 @@ def test_a_source_removed_during_its_poll_ends_it(feeds, server, monkeypatch):
     other = feeds.add("INBOX")
     _issues(server, 1)
     _issues(server, 1, start=2, folder="INBOX")
-    clean = mail_items.clean_mail
+    clean = mail_items.render
 
     def remove(*args, **kwargs):
         feeds.write("DELETE FROM feed_sources WHERE id = ?", feeds.source_id)
         return clean(*args, **kwargs)
 
-    monkeypatch.setattr(mail_items, "clean_mail", remove)
+    monkeypatch.setattr(mail_items, "render", remove)
     assert [r.source_id for r in feeds.poll()] == [other]
 
 

@@ -170,6 +170,7 @@ See [Memory](memory.md).
 | `relics/` | Pages Istota makes for a user: the file and row, the script put in front, the headers that confine a page, who it is shared with, the routes |
 | `sharing/` | Shared with Istota over open protocols: ICS feeds, Istota's own calendar, Open Cloud Mesh |
 | `devbox/` | The daemon's side of the development container: the exec transport and the per-user credential proxy |
+| `reading/` | Feed posts and mail made readable and safe to show: the cleaner, each newsletter publisher's own parts, the sanitizer, quoted history, a mail as its sender designed it. See [the reading engine](reading.md) |
 | `browser/` | Admission to the browser container, its profiles, and rendering a document to an image |
 | `outbound/` | The checkpoint that senders ask before something leaves a task, and the record of where tasks sent |
 | `usage/` | Token and cost figures per attempt, and the plan's rate-limit windows |

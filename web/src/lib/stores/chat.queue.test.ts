@@ -1351,27 +1351,18 @@ describe('chat store — the send queue', () => {
       expect(api.sendChatMessage).not.toHaveBeenCalled();
     });
 
-    it('drops the queue on archive, so a token that comes back does not send it', async () => {
-      // `forgetRoom` is the one place a departed room's client-only rows go,
-      // so archive and a `remove` frame from another device cannot diverge
-      // from delete.
-      //
-      // Asserting the row is off screen would prove nothing: archiving the
-      // active room reselects a neighbour, which rebuilds the transcript
-      // anyway. The discriminating question is whether the *entry* survived,
-      // and the way to ask it is to bring the token back — which is the exact
-      // hazard `forgetRoom`'s own comment names.
+    it('takes the queue back after an archive is undone elsewhere, held and not sent', async () => {
+      // What was written behind a turn comes back as it does after a reload:
+      // on screen, and one tap from going out.
       const s = await streaming();
       await s.send('and another thing');
       expect(queuedRows(get(s.messages))).toHaveLength(1);
       api.updateChatRoom.mockResolvedValue({ ...room(1), archived: true });
 
-      await s.archiveRoom(1);
+      await s.setRoomArchived(1, true);
       await flush();
       expect(get(s.activeRoomId)).toBe(2);
 
-      // Room 1 surfaces again — un-archived elsewhere, or a Talk room
-      // re-mirrored — and the refresh re-appends it.
       api.getChatRooms.mockResolvedValue({ rooms: [room(1), room(2)] });
       await vi.advanceTimersByTimeAsync(30000);
       api.sendChatMessage.mockResolvedValue({ ok: true, status: 200, task_id: 80 });
@@ -1380,7 +1371,9 @@ describe('chat store — the send queue', () => {
       await flush();
 
       expect(api.sendChatMessage).not.toHaveBeenCalled();
-      expect(queuedRows(get(s.messages))).toHaveLength(0);
+      expect(queuedRows(get(s.messages)).map((m) => [m.text, m.queueHeld])).toEqual([
+        ['and another thing', true],
+      ]);
     });
 
     it('keeps the queue when the delete is refused', async () => {
@@ -1539,14 +1532,12 @@ describe('chat store — the send queue', () => {
 
     it('keeps the stored copy when the room is only archived', async () => {
       // Archive is recoverable and a `remove` frame can be another device's
-      // edit, so neither may destroy text the user committed to sending. The
-      // in-memory queue still goes — nothing can fire it in the meantime, and
-      // a restore always re-holds.
+      // edit, so neither may destroy text the user committed to sending.
       const s = await streaming();
       await s.send('and another thing');
       api.updateChatRoom.mockResolvedValue({ ...room(1), archived: true });
 
-      await s.archiveRoom(1);
+      await s.setRoomArchived(1, true);
       await flush();
 
       expect(storedQueue('t1')).toHaveLength(1);
@@ -1636,8 +1627,8 @@ describe('chat store — the send queue', () => {
 
     it('leaves a queue stored for a room the user no longer has', async () => {
       // Nothing can render it and nothing can drain it, so it is not restored
-      // — but it is not deleted either: an archived room, or a room list that
-      // came back short, must not cost the text. The TTL collects it.
+      // — but it is not deleted either: a room list that came back short must
+      // not cost the text. The TTL collects it.
       seedQueues({ t9: [storedEntry('for a room that is gone')] });
       const s = await freshSession();
 

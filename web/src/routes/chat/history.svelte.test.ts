@@ -40,7 +40,7 @@ vi.mock('$lib/stores/chat', async () => {
 import { getChatSession } from '$lib/stores/chat';
 import Page from './+page.svelte';
 import Harness from '$lib/currentUserHarness.test.svelte';
-import type { ChatRoom, ChatView, User } from '$lib/api';
+import type { ChatPane, ChatRoom, User } from '$lib/api';
 import type { ChatMessage } from '$lib/stores/segments';
 
 const viewLink = (name: string) =>
@@ -75,7 +75,7 @@ const session = getChatSession() as unknown as {
   rooms: Writable<ChatRoom[]>;
   activeRoomId: Writable<number | null>;
   messages: Writable<ChatMessage[]>;
-  view: Writable<'room' | ChatView>;
+  view: Writable<'room' | ChatPane>;
   init: ReturnType<typeof vi.fn>;
   selectRoom: ReturnType<typeof vi.fn>;
   selectRoomByToken: ReturnType<typeof vi.fn>;
@@ -108,7 +108,7 @@ beforeEach(() => {
     await session.selectRoom(room.id);
     return true;
   });
-  session.selectView = vi.fn(async (view: ChatView) => {
+  session.selectView = vi.fn(async (view: ChatPane) => {
     session.view.set(view);
     session.activeRoomId.set(null);
     session.messages.set([]);
@@ -343,24 +343,27 @@ describe('what the page tells init', () => {
     expect(currentUrl()).toBe('/istota/chat/?room=room-b');
   });
 
-  it('names a view, and does not load it a second time', async () => {
-    __history.reset('/istota/chat/?view=unread');
-    session.init = vi.fn(async () => {
-      session.view.set('unread');
-      session.activeRoomId.set(null);
-    });
-    renderPage();
-    await waitFor(() => expect(session.init).toHaveBeenCalled());
-    expect(session.init).toHaveBeenCalledWith({
-      userId: 'alice',
-      room: null,
-      view: 'unread',
-      confirmSession: expect.any(Function),
-    });
-    await tick();
-    expect(session.selectView).not.toHaveBeenCalled();
-    expect(currentUrl()).toBe('/istota/chat/?view=unread');
-  });
+  it.each(['unread', 'archived'] as const)(
+    'names the %s view, and does not load it a second time',
+    async (pane) => {
+      __history.reset(`/istota/chat/?view=${pane}`);
+      session.init = vi.fn(async () => {
+        session.view.set(pane);
+        session.activeRoomId.set(null);
+      });
+      renderPage();
+      await waitFor(() => expect(session.init).toHaveBeenCalled());
+      expect(session.init).toHaveBeenCalledWith({
+        userId: 'alice',
+        room: null,
+        view: pane,
+        confirmSession: expect.any(Function),
+      });
+      await tick();
+      expect(session.selectView).not.toHaveBeenCalled();
+      expect(currentUrl()).toBe(`/istota/chat/?view=${pane}`);
+    },
+  );
 
   it('confirms nobody from a remembered identity', async () => {
     render(Harness, { component: Page, user: person, live: false });

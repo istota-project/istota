@@ -15,6 +15,7 @@ The rooms are in the sidebar. On a phone, tap the name at the top of the page to
 - **To make a room,** press New room. For a conversation that should stay out of Istota's memory, [start an incognito room](start-an-incognito-room.md).
 - **To read what is new in every room,** open All or Unread above the rooms. Unread opens at the oldest message. Starred has the messages you marked.
 - **To change a room,** open the three-dot menu in its row and choose Settings. There you change its name and colour, how it notifies you, and [the model that answers](choose-a-model-for-a-room.md). [Room settings](../../reference/web-chat.md#room-settings) lists them all.
+- **To put a room away,** choose Archive in its menu. Nothing is deleted. The room leaves your list and no longer alerts you in the web app or the iPhone app. You find it under Archived, above the rooms, and can read it there. Press Unarchive to have it back and write in it. [Archived rooms](../../reference/web-chat.md#archived-rooms) says what goes on in one.
 - **To clear the unread counts,** press "Mark all rooms as read", the button with the check marks. This cannot be undone.
 
 One conversation for each subject works best. The bot reads the earlier messages of the room with each new one.

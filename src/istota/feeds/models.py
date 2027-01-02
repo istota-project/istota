@@ -17,6 +17,7 @@ from urllib.parse import urlsplit
 from istota.lib.addresses import addresses_in_text
 from istota.lib.retry_after import parse_retry_after as _parse_retry_after
 from istota.lib.retry_after import retry_after_from_headers as _retry_after_from_headers
+from istota.lib.web_url import safe_http_url
 from istota.sandbox.vpn_route import VpnRoute
 
 
@@ -490,6 +491,8 @@ class FetchedItem:
     # ISSUE-1087: its bare title. Read only to keep such a row rather than
     # store the same item again under its content hash.
     legacy_guid: str | None = None
+    # The text such a row was stored with, which was not cleaned.
+    legacy_text: str | None = None
 
 
 @dataclass
@@ -806,34 +809,6 @@ def media_type_for_url(url: str) -> str | None:
     if not dot or not name or not ext:
         return None
     return PLAYABLE_MEDIA_TYPES.get(ext.lower())
-
-
-def safe_http_url(url: str | None) -> str | None:
-    """The URL with surrounding whitespace removed, if it is http(s) with a
-    host; otherwise None (ISSUE-774).
-
-    Every feed-supplied URL that can become an ``href`` or a ``src`` passes
-    through here, on the way in (the poller) and on the way out (the routes'
-    serializer, the CLI and the OPML export, for rows stored before this
-    check). The scheme is parsed
-    rather than prefix-matched, and a URL holding any control character is
-    refused outright: browsers drop tabs and newlines anywhere in a URL, so
-    ``java\tscript:`` is ``javascript:`` to them.
-    """
-    if not isinstance(url, str):
-        return None
-    candidate = url.strip()
-    if not candidate:
-        return None
-    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in candidate):
-        return None
-    try:
-        parts = urlsplit(candidate)
-    except ValueError:
-        return None
-    if parts.scheme.lower() not in ("http", "https") or not parts.netloc:
-        return None
-    return candidate
 
 
 def http_image_url(url: str | None) -> str | None:

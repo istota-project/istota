@@ -45,15 +45,15 @@ import logging
 import random
 import sqlite3
 import time
-from collections.abc import Sequence
 from datetime import datetime, timedelta, timezone
-from typing import Callable, NamedTuple
+from typing import Callable
 from urllib.parse import unquote, urlsplit, urlunsplit
 
 import httpx
 import requests
 
 from istota.feeds import db as feeds_db
+from istota.feeds.image_urls import stored_fields
 from istota.feeds.models import (
     DEFAULT_BACKOFF_MAX_MINUTES,
     DEFAULT_HOST_GAP_SECONDS,
@@ -69,25 +69,20 @@ from istota.feeds.models import (
     FetchedItem,
     FetchResult,
     detect_source_type,
-    http_image_url,
     is_http_url,
     media_type_for_url,
     poll_host,
     retry_after_from_headers,
-    safe_http_url,
     provider_identifier,
 )
 from istota.feeds.retention import plan_admission, resolve_max_entries_per_feed
 from istota.feeds.providers import arena as arena_provider
 from istota.feeds.providers import tumblr as tumblr_provider
-from istota.feeds.sanitize import (
-    dedupe_image_variants,
-    extract_images,
-    html_to_text,
-    remove_images,
-    sanitize_html,
-)
 from istota.lib.url_redact import redact_web_addresses
+from istota.lib.web_url import safe_http_url
+from istota.reading.profiles import POST
+from istota.reading.render import Body, Options, render
+from istota.reading.sanitize import html_to_text, sanitize_html
 from istota.sandbox import guarded_http
 from istota.sandbox.vpn_route import VpnRoute
 
@@ -403,40 +398,6 @@ def _plain_title(parsed, key: str) -> str | None:
     return html_to_text(value)
 
 
-class BodyFields(NamedTuple):
-    content_html: str | None
-    content_text: str | None
-    image_urls: list[str]
-
-
-def body_fields(html: str | None, media_images: Sequence[str] = ()) -> BodyFields:
-    """What is stored of an HTML body: sanitized, with its lead image taken out.
-
-    Hero/gallery images are the lead image (the first one embedded in the body)
-    plus ``media_images``, which a feed sends beside the body. We deliberately
-    take only the *lead* body image, not every inline image, so images the
-    author placed mid-article stay in the body. Resolution variants of one image
-    (e.g. the Guardian's ?width=140/460/700) collapse to the widest.
-    """
-    cleaned_html = sanitize_html(html)
-    body_images = extract_images(cleaned_html)
-
-    # Only a lead image the hero can show is hoisted; any other (a `data:`
-    # src the sanitizer admitted) stays in the body rather than vanishing.
-    lead = http_image_url(body_images[0]) if body_images else None
-    lead_body_image = [lead] if lead else []
-    image_urls = dedupe_image_variants([*lead_body_image, *media_images])
-
-    # Drop the hero image(s) from the body so the reader doesn't paint it twice
-    # (once as the hero, once at the top of the excerpt). Only images promoted
-    # to image_urls are removed; every other inline image is preserved.
-    # The raw lead spelling goes in too: an extensionless `//` src keys on the
-    # full URL, so its https form alone would not match the body copy.
-    hoisted_raw = [body_images[0]] if lead else []
-    cleaned_html = remove_images(cleaned_html, image_urls + hoisted_raw)
-    return BodyFields(cleaned_html, html_to_text(cleaned_html), image_urls)
-
-
 def _rss_entry_to_item(entry) -> FetchedItem:
     """Convert a ``feedparser`` entry dict to :class:`FetchedItem`."""
     guid = entry.get("id") or entry.get("guid") or entry.get("link")
@@ -464,14 +425,21 @@ def _rss_entry_to_item(entry) -> FetchedItem:
             untyped="image",
         )
 
-    body = body_fields(content_html, media_images)
+    reading = render(Body(content_html, None), Options(POST))
+    body = stored_fields(reading.html, media_images)
+    # Cleaning must not give an item a new identity, or every one still in its
+    # feed arrives again. So that goes by the text as it was before cleaning.
+    uncleaned_text = None
+    if not guid:
+        uncleaned = stored_fields(sanitize_html(content_html), media_images)
+        uncleaned_text = uncleaned.content_text
 
     published_at = _published_iso(entry)
 
     media_url, media_type = playable[0] if playable else (None, None)
 
     return FetchedItem(
-        guid=str(guid) if guid else _content_guid(entry.get("title"), body.content_text),
+        guid=str(guid) if guid else _content_guid(entry.get("title"), uncleaned_text),
         title=title,
         url=url,
         author=author,
@@ -482,6 +450,7 @@ def _rss_entry_to_item(entry) -> FetchedItem:
         media_type=media_type,
         published_at=published_at,
         legacy_guid=None if guid else (entry.get("title") or None),
+        legacy_text=uncleaned_text,
     )
 
 
@@ -493,8 +462,8 @@ def _content_guid(title: str | None, content_text: str | None) -> str:
     sharing one collapsed into a single row, a later one rewriting an earlier
     one in place, and a description-only item was never stored. A hash of
     what the item says keeps each distinct item distinct and the same item
-    the same across polls. The text as read, so a change of markup alone is
-    not a new item; and no date, because a feed that stamps every item with
+    the same across polls. The text as read, before ``render`` cleans it, so a
+    change of markup alone, or of the cleaning, is not a new item; and no date, because a feed that stamps every item with
     the request time would otherwise add a new unread row on every poll. The
     cost is that two items saying exactly the same thing are one entry, and
     an item whose text is edited is a new one.
@@ -699,7 +668,7 @@ def _rekey_legacy_rows(conn: sqlite3.Connection, feed_id: int, items: list) -> N
         legacy = item.legacy_guid
         if item.guid in stored or legacy not in stored or legacy in taken:
             continue
-        if stored[legacy] == item.content_text:
+        if stored[legacy] == item.legacy_text:
             feeds_db.rekey_entry(conn, feed_id, legacy, item.guid)
             taken.add(legacy)
 

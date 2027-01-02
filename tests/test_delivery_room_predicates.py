@@ -2,9 +2,8 @@
 share one core, and the arms they disagree about stay per-caller.
 
 `db._live_room` is the shared core: the registry row exists and is not archived.
-Everything else belongs to one caller — dismissal, because Talk has none and the
-pin's recovery lives in the writer; membership, because the three callers that
-ask want three different answers.
+Everything else belongs to one caller — dismissal, because Talk has none;
+membership, because the callers that ask want different answers.
 
 These are mostly **controls**. The fold is behaviour-preserving, so their job is
 to fail if a later pass folds an arm into the core that does not belong there.
@@ -84,9 +83,8 @@ class TestTheSharedCoreIsExistsAndNotArchived:
 
 class TestTheDismissalArmStaysOutOfTheCore:
     """The decision ISSUE-479 was filed to make. `visible_room` counts a hide,
-    the configured pin does not — it is asked one level down, per surface, and
-    undone by the only writer in the group. Folding it into the core changes
-    behaviour twice over, and these are the two tests that catch it."""
+    the configured pin does not — it is asked one level down, by the web arms
+    alone. Folding it into the core would take the pin from Talk too."""
 
     def test_a_pinned_room_the_user_hid_still_answers_a_bare_talk(self, tmp_path):
         """Talk has no dismissal of its own: a hide is a fact about the web
@@ -105,32 +103,46 @@ class TestTheDismissalArmStaysOutOfTheCore:
         with db.get_db(config.db_path) as conn:
             assert db.configured_delivery_room(conn, "alice", "talk") == "nc12345"
 
-    def test_the_web_arm_still_declines_a_hidden_pin_for_the_writer(self, tmp_path):
-        """The other half of the same split. Web *does* count the hide, one
-        level down, because the recovery is a write and neither reader may take
-        one. A core that answered `None` for the pin outright would leave
-        `ensure_default_web_chat_room` nothing to recover from."""
+    def test_the_web_arms_skip_an_archived_pin_that_still_stands(self, tmp_path):
+        """The other half of the same split."""
         config = _config(tmp_path)
         with db.get_db(config.db_path) as conn:
-            db.ensure_default_web_chat_room(conn, "alice")
+            general = db.ensure_default_web_chat_room(conn, "alice")
             _own_room(conn, "alice", "room-pinned", "notes")
-            db.dismiss_room(conn, "room-pinned", "alice")
+            db.set_room_archived_for(conn, "room-pinned", "alice", True)
         _set_default_room(config, "alice", "room-pinned")
 
         with db.get_db(config.db_path) as conn:
-            # The two public predicates must **disagree** about this room, and
-            # that disagreement is the fold's whole invariant: the picker's
-            # question counts the hide, the pin's does not. A dismissal folded
-            # into the shared core collapses them onto one answer, which no
-            # signature change is needed to do and so nothing else would catch.
+            # The two public predicates must **disagree** about this room: the
+            # picker's question counts the hide, the pin's does not. A dismissal
+            # folded into the shared core collapses them onto one answer.
             assert db.visible_room(conn, "alice", "room-pinned") is None
-            # The pin survives the core and the raw read; only the surface-aware
-            # wrapper declines it.
             assert db.configured_default_room(conn, "alice") == "room-pinned"
+            # Only web declines it.
+            assert db.web_default_room_pin(conn, "alice") is None
             assert db.configured_delivery_room(conn, "alice", "web") is None
-            assert db.default_web_room(conn, "alice") is None
-            # And the writer recovers it rather than falling back to `general`.
-            assert db.ensure_default_web_chat_room(conn, "alice").token == "room-pinned"
+            assert db.default_web_room(conn, "alice").token == general.token
+
+
+class TestOpenableRoom:
+    """What a link may lead to: a member's live room, archived or not."""
+
+    def test_an_archived_room_opens_for_its_member_and_nobody_else(self, tmp_path):
+        config = _config(tmp_path)
+        with db.get_db(config.db_path) as conn:
+            _own_room(conn, "alice", "room-x", "notes")
+            db.set_room_archived_for(conn, "room-x", "alice", True)
+            assert db.visible_room(conn, "alice", "room-x") is None
+            assert db.openable_room(conn, "alice", "room-x").name == "notes"
+            assert db.openable_room(conn, "bob", "room-x") is None
+
+    def test_a_room_dead_on_its_surface_or_gone_does_not_open(self, tmp_path):
+        config = _config(tmp_path)
+        with db.get_db(config.db_path) as conn:
+            _own_room(conn, "alice", "room-x", "notes")
+            db.set_room_archived(conn, "room-x", True)
+            assert db.openable_room(conn, "alice", "room-x") is None
+            assert db.openable_room(conn, "alice", "room-gone") is None
 
 
 class TestTheHeuristicsOwnArmsDoNotLeakIntoThePin:

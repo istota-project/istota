@@ -275,31 +275,42 @@ class TestAConfiguredRoomThatIsGoneFallsBackToTheHeuristic:
             db.set_room_archived(conn, "room-both", True)
         assert resolve_conversation_token(config, "alice") is None
 
-    def test_a_configured_room_the_user_hid_is_still_delivered_to(self, tmp_path):
-        """Hiding a room you pinned is contradictory, and the two answers
-        available are both bad: ignoring the pin silently, or delivering
-        somewhere the user cannot see. The provisioning entry point takes the
-        third — put the room back, exactly as it un-hides the heuristic's
-        fallback today."""
+    @pytest.mark.parametrize("opened_in_web", [True, False])
+    def test_a_configured_room_the_user_archived_is_skipped_until_unarchived(
+        self, tmp_path, opened_in_web,
+    ):
+        """The archive is the later decision, and delivery does not undo it. The
+        setting is kept, so unarchiving the room puts it back to work."""
         config = _config(tmp_path)
         with db.get_db(config.db_path) as conn:
-            db.ensure_default_web_chat_room(conn, "alice")
-            pinned = _own_room(conn, "alice", "room-pinned", "notes")
-            db.update_web_chat_room(conn, pinned.id, archived=True)
+            general = db.ensure_default_web_chat_room(conn, "alice")
+            if opened_in_web:
+                _own_room(conn, "alice", "room-pinned", "notes")
+            else:
+                db.register_room(conn, "room-pinned", "alice", origin="talk", name="notes")
+                db.add_room_member(conn, "room-pinned", "alice")
+            db.set_room_archived_for(conn, "room-pinned", "alice", True)
         _set_default_room(config, "alice", "room-pinned")
         with db.get_db(config.db_path) as conn:
+            assert db.default_web_room(conn, "alice").token == general.token
+            assert db.ensure_default_web_chat_room(conn, "alice").token == general.token
+            assert db.is_room_dismissed(conn, "room-pinned", "alice")
+        assert user_profiles.get_profile(
+            config.db_path, "alice").default_room == "room-pinned"
+
+        with db.get_db(config.db_path) as conn:
+            db.set_room_archived_for(conn, "room-pinned", "alice", False)
             handle = db.ensure_default_web_chat_room(conn, "alice")
-        assert handle.token == "room-pinned"
-        assert handle.archived is False
+        assert (handle.token, handle.archived) == ("room-pinned", False)
 
 
 class TestTheBackfill:
     """Every existing profile is backfilled with whatever the heuristic answers
     for it today, so nothing moves on upgrade and the room a user already
     receives alerts in becomes the room they are shown. Leaving it empty would
-    be quieter now and worse later: the first archive of a `general` would move
-    delivery silently, which is the ISSUE-473 complaint arriving again through
-    the setting meant to end it."""
+    be quieter now and worse later: once `general` is archived the heuristic
+    takes whatever was minted next, and with no pin the settings page has nothing
+    to mark as ignored."""
 
     def test_it_pins_the_room_the_heuristic_answers_today(self, tmp_path):
         config = _config(tmp_path)
@@ -313,32 +324,6 @@ class TestTheBackfill:
 
         profile = user_profiles.get_profile(config.db_path, "alice")
         assert profile.default_room == general.token
-
-    def test_delivery_does_not_move_when_general_is_later_archived(self, tmp_path):
-        """The regression the backfill exists for: without it, archiving
-        `general` silently hands the default to whatever was minted next."""
-        config = _config(tmp_path)
-        user_profiles.ensure_profile(config.db_path, "alice", display_name="Alice")
-        with db.get_db(config.db_path) as conn:
-            general = db.ensure_default_web_chat_room(conn, "alice")
-            _own_room(conn, "alice", "room-later", "later")
-            conn.execute("UPDATE user_profiles SET default_room = ''")
-            conn.execute("DELETE FROM _migration_state WHERE name = 'default_room_v1'")
-
-        db.init_db(config.db_path)
-
-        with db.get_db(config.db_path) as conn:
-            db.update_web_chat_room(
-                conn, db.list_web_chat_rooms(conn, "alice")[0].id, archived=True,
-            )
-            # The pin holds: delivery stays on `general` rather than sliding to
-            # the next handle in creation order, which is what it did before the
-            # setting existed. The lookup answers None because it may not write;
-            # the provisioning entry point un-hides the room the user pinned.
-            assert db.default_web_room(conn, "alice") is None
-            handle = db.ensure_default_web_chat_room(conn, "alice")
-        assert handle.token == general.token
-        assert handle.token != "room-later"
 
     def test_an_account_with_no_qualifying_room_stays_empty(self, tmp_path):
         config = _config(tmp_path)
@@ -461,35 +446,23 @@ class TestBothSurfacesNameTheSameRoom:
         with db.get_db(config.db_path) as conn:
             assert db.default_web_room(conn, "alice") is None
 
-    def test_a_hidden_pinned_room_is_never_named_by_the_non_provisioning_path(self, tmp_path):
-        """`_room_for_destination` "answers None where delivery would invent or
-        resurface a room", and a hidden handle is a room the user cannot see."""
+    def test_the_transcript_resolver_skips_an_archived_pin_as_delivery_does(self, tmp_path):
         from istota.transport.routing import Destination, _room_for_destination
 
         config = _config(tmp_path)
         with db.get_db(config.db_path) as conn:
-            db.ensure_default_web_chat_room(conn, "alice")
-            pinned = _own_room(conn, "alice", "room-pinned", "notes")
-            db.update_web_chat_room(conn, pinned.id, archived=True)
+            _own_room(conn, "alice", "room-pinned", "notes")
+            db.set_room_archived_for(conn, "room-pinned", "alice", True)
         _set_default_room(config, "alice", "room-pinned")
         with db.get_db(config.db_path) as conn:
-            assert db.default_web_room(conn, "alice") is None
+            # Every own room is archived, and this path may not make one.
             assert _room_for_destination(
                 conn, config, "alice", Destination("web", None),
             ) is None
-
-    def test_a_dismissed_pinned_room_is_recovered_only_by_the_provisioning_path(self, tmp_path):
-        config = _config(tmp_path)
-        with db.get_db(config.db_path) as conn:
-            db.ensure_default_web_chat_room(conn, "alice")
-            _own_room(conn, "alice", "room-pinned", "notes")
-            db.dismiss_room(conn, "room-pinned", "alice")
-        _set_default_room(config, "alice", "room-pinned")
-        with db.get_db(config.db_path) as conn:
-            assert db.default_web_room(conn, "alice") is None
-            handle = db.ensure_default_web_chat_room(conn, "alice")
-            assert handle.token == "room-pinned"
-            assert db.is_room_dismissed(conn, "room-pinned", "alice") is False
+            general = db.ensure_default_web_chat_room(conn, "alice")
+            assert _room_for_destination(
+                conn, config, "alice", Destination("web", None),
+            ) == general.token != "room-pinned"
 
     def test_the_minted_handle_carries_the_registry_name(self, tmp_path):
         # Not the literal "room": `room_display_name` is the one rule for a
@@ -652,6 +625,18 @@ class TestTheDefaultRoomNameReadsTheSameLadder:
         _set_default_room(config, "alice", "conv-pinned")
         with db.get_db(config.db_path) as conn:
             self._assert_names_what_ensure_returns(conn, "voice")
+
+    @pytest.mark.parametrize("others, expected", [(["inbox"], "inbox"), ([], "general")])
+    def test_an_archived_configured_room_is_not_named(self, tmp_path, others, expected):
+        config = _config(tmp_path)
+        with db.get_db(config.db_path) as conn:
+            _own_room(conn, "alice", "room-pinned", "voice")
+            db.set_room_archived_for(conn, "room-pinned", "alice", True)
+            for name in others:
+                _own_room(conn, "alice", f"room-{name}", name)
+        _set_default_room(config, "alice", "room-pinned")
+        with db.get_db(config.db_path) as conn:
+            self._assert_names_what_ensure_returns(conn, expected)
 
 
 class TestTwoFirstDeliveriesShareOneRoom:

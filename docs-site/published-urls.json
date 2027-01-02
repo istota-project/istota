@@ -518,6 +518,12 @@
     "design-decisions",
     "layout-of-the-repository"
   ],
+  "/development/internals/reading/": [
+    "rendering-a-body",
+    "the-original",
+    "showing-it",
+    "look-at-real-mails"
+  ],
   "/development/internals/rooms/": [
     "the-room-model",
     "members-and-participants",
@@ -3324,7 +3330,8 @@
     "questions-and-held-mail",
     "mail-and-messages-from-outside",
     "deliveries-to-web-chat",
-    "used-by"
+    "used-by",
+    "archived-rooms"
   ],
   "/reference/web-interface/": [
     "the-app-bar",

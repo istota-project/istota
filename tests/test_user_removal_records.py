@@ -105,6 +105,7 @@ def test_the_small_per_user_tables_go_into_the_archive(config):
                      "VALUES ('alice', 'workspace', 'Users/alice/a.md', 'a.md')")
         conn.execute("INSERT INTO workspace_file_index (user_id, path, size, modified_at, changed_at) "
                      "VALUES ('alice', 'a.md', 1, 0, 0)")
+        conn.execute("INSERT INTO reading_prefs (user_id, font) VALUES ('alice', 'serif')")
         conn.execute("INSERT INTO heartbeat_state (user_id, check_name) VALUES ('alice', 'disk')")
         conn.execute("INSERT INTO reminder_state (user_id, queue, content_hash) VALUES ('alice', '[]', 'h')")
         conn.execute("INSERT INTO heartbeat_state (user_id, check_name) VALUES ('bob', 'disk')")
@@ -117,7 +118,7 @@ def test_the_small_per_user_tables_go_into_the_archive(config):
     report = removal_archive.remove_user(config, "alice")
 
     with db.get_db(config.db_path) as conn:
-        for table in ("trusted_email_senders", "email_sender_flags", "workspace_pins",
+        for table in ("trusted_email_senders", "email_sender_flags", "workspace_pins", "reading_prefs",
                       "heartbeat_state", "reminder_state", "email_thread_grants",
                       "email_own_sends"):
             left = conn.execute(f"SELECT COUNT(*) FROM {table} WHERE user_id = 'alice'").fetchone()[0]

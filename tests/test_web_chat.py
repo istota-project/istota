@@ -265,7 +265,7 @@ class TestWebChatRoomsDB:
 
     def test_archive_hides_from_default_list(self, conn):
         room = db.create_web_chat_room(conn, "alice", "general")
-        db.update_web_chat_room(conn, room.id, archived=True)
+        db.set_room_archived_for(conn, room.token, "alice", True)
         assert db.list_web_chat_rooms(conn, "alice") == []
         assert len(db.list_web_chat_rooms(conn, "alice", include_archived=True)) == 1
 

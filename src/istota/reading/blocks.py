@@ -1,5 +1,5 @@
 """A cleaned mail body as the text between its block tags, for the modules that
-take a publisher's own parts out of it (``substack.py``, ``semafor.py``, ``platforms.py``).
+take a publisher's own parts out of it (``publishers/``).
 
 The body is the list ``clean.py`` writes: one tag or one text to an item. Every
 pass is linear, as there.

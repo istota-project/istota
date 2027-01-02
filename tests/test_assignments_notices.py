@@ -420,15 +420,23 @@ class TestTheViewLinksToTheChatAndTheFolder:
         [chat] = [action for action in view.actions if action.id == "open-chat"]
         assert chat.href == "/chat"
 
-    def test_a_hidden_home_room_falls_back_to_the_default_room(self, config, notify):
+    def test_an_archived_home_room_is_linked_and_a_dead_one_is_not(self, config, notify):
         a = self._handed_off(config)
         with db.get_db(config.db_path) as conn:
             general = db.create_web_chat_room(conn, "alice", "general")
-            hidden = db.create_web_chat_room(conn, "alice", "planning")
-            db.dismiss_room(conn, hidden.token, "alice")
-        _set_home(config, a, hidden.token)
-        [chat] = [action for action in _view(config, "handoff").actions if action.id == "open-chat"]
-        assert chat.href == f"/chat/r/{general.token}"
+            home = db.create_web_chat_room(conn, "alice", "planning")
+            db.set_room_archived_for(conn, home.token, "alice", True)
+        _set_home(config, a, home.token)
+
+        def open_chat():
+            [chat] = [action for action in _view(config, "handoff").actions
+                      if action.id == "open-chat"]
+            return chat.href
+
+        assert open_chat() == f"/chat/r/{home.token}"
+        with db.get_db(config.db_path) as conn:
+            db.set_room_archived(conn, home.token, True)
+        assert open_chat() == f"/chat/r/{general.token}"
 
     def test_the_home_room_wins_over_the_room_it_was_activated_from(self, config, notify):
         # The column is the one source: the activation request is not read.

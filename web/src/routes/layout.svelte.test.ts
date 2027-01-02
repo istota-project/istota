@@ -752,3 +752,45 @@ describe('the offline service worker', () => {
     expect(register).toHaveBeenCalledTimes(expected ? 1 : 0);
   });
 });
+
+describe('the reading preferences', () => {
+  const size = () => document.documentElement.style.getPropertyValue('--reading-size');
+  const reading = { font: 'system', spacing: 'normal', width: 'normal' } as const;
+  let sizeAtFirstPaint: string | null;
+  const child = createRawSnippet(() => ({
+    render: () => '<p>a page</p>',
+    setup: () => {
+      sizeAtFirstPaint = size();
+    },
+  }));
+
+  beforeEach(() => {
+    sizeAtFirstPaint = null;
+  });
+
+  it('are in place before the first page is drawn', async () => {
+    getMe.mockResolvedValue({ ...person(), reading: { ...reading, size_percent: 120 } });
+    render(Layout, { children: child });
+    await screen.findByText('a page');
+    expect(sizeAtFirstPaint).toBe('1.2');
+  });
+
+  it('come from the cached record with no connection, another user having none of them', async () => {
+    online.set(false);
+    getMe.mockRejectedValue(new TypeError('Failed to fetch'));
+    readUser.mockResolvedValue({
+      ...person('bob', 'Bob'),
+      reading: { ...reading, size_percent: 90 },
+    });
+    render(Layout, { children: child });
+    await screen.findByText('a page');
+    expect(sizeAtFirstPaint).toBe('0.9');
+
+    cleanup();
+    online.set(true);
+    getMe.mockResolvedValue(person());
+    render(Layout, { children: child });
+    await screen.findByText('a page');
+    expect(sizeAtFirstPaint).toBe('');
+  });
+});

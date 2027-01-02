@@ -325,16 +325,18 @@ class TestConfirmationResolver:
         conn.execute("DELETE FROM room_members WHERE room_token = 'room-1'")
         assert {a.id for a in _only_item(config, conn).actions} == {"confirm", "discard"}
 
-    def test_open_passes_over_a_hidden_room(self, config, conn):
-        """The private room with the question is hidden, the asking room is not."""
+    def test_open_leads_to_an_archived_room(self, config, conn):
+        """A waiting question stays in the bell when its room is archived, and
+        Open still leads to it. Not once the user is out of the room."""
         task_id = _held_task(conn)
         _room_with_turn(conn, task_id)
         db.register_room(conn, "private-1", "alice", origin="web", name="Private")
         db.add_message(conn, "private-1", role="system", body="Shall I proceed?",
                        origin_surface="web",
                        delivery_reference=f"private-confirmation:{task_id}:abc")
+        db.set_room_archived_for(conn, "private-1", "alice", True)
         assert _only_item(config, conn).actions[-1].href == f"/chat/r/private-1/t/{task_id}"
-        db.dismiss_room(conn, "private-1", "alice")
+        conn.execute("DELETE FROM room_members WHERE room_token = 'private-1'")
         assert _only_item(config, conn).actions[-1].href == f"/chat/r/room-1/t/{task_id}"
 
     def test_mail_held_by_the_gate_has_no_open(self, config, conn):

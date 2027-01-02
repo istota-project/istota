@@ -63,26 +63,29 @@ class TestIngestMessage:
         assert task.model == "claude-opus-4-8"
         assert task.effort == "high"
 
-    def test_sender_inbound_clears_their_hide_tombstone(self, config, db_path):
-        """Re-engagement un-hides: a user posting in a room they'd hidden clears
-        their dismissal tombstone, so it resurfaces in their web list. Only the
-        sender's tombstone — a co-member's hide is untouched."""
+    @pytest.mark.parametrize("surface", ["talk", "sms", "whatsapp"])
+    def test_a_members_own_message_leaves_the_room_archived(self, config, db_path, surface):
+        """Recorded and answered as in any room, and still archived for them."""
         with db.get_db(db_path) as conn:
-            db.register_room(conn, "room42", "alice", origin="talk", name="#x")
-            db.add_room_member(conn, "room42", "bob")
-            db.dismiss_room(conn, "room42", "alice")
-            db.dismiss_room(conn, "room42", "bob")
+            token = db.register_bound_room(
+                conn, "alice", origin=surface, name="#x", surface=surface, surface_ref="ref42",
+            ).token
+            db.ensure_web_chat_handle(conn, "alice", token, "#x")
+            db.set_room_archived_for(conn, token, "alice", True)
 
         msg = IncomingMessage(
-            user_id="alice", text="back again", source_type="talk",
-            surface="talk", channel_token="room42",
+            user_id="alice", text="back again", source_type=surface,
+            surface=surface, channel_token="ref42",
         )
         with db.get_db(db_path) as conn:
-            ingest_message(conn, config, msg)
+            task_id = ingest_message(conn, config, msg)
 
         with db.get_db(db_path) as conn:
-            assert not db.is_room_dismissed(conn, "room42", "alice")
-            assert db.is_room_dismissed(conn, "room42", "bob")  # untouched
+            assert db.get_task(conn, task_id).conversation_token == token
+            assert [r["body"] for r in conn.execute(
+                "SELECT body FROM messages WHERE room_token = ?", (token,))] == ["back again"]
+            assert db.is_room_dismissed(conn, token, "alice")
+            assert db.ensure_web_chat_handle(conn, "alice", token, "#x").archived is True
 
     def test_minimal_message(self, config, db_path):
         msg = IncomingMessage(

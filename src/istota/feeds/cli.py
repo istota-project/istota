@@ -34,10 +34,10 @@ from istota.feeds.models import (
     is_mail_feed_url,
     is_source_url,
     normalize_feed_url,
-    safe_http_url,
 )
 from istota.feeds.workspace import synthesize_feeds_context
 from istota.lib.sqlite_util import connect_read_only
+from istota.lib.web_url import safe_http_url
 
 logger = logging.getLogger("istota.feeds.cli")
 

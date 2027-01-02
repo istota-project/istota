@@ -234,6 +234,26 @@ export interface User {
   // picture is stored — render the fallback and issue no request. Absent on a
   // server that predates the field.
   avatars?: { user: string | null; bot: string | null };
+  // Absent on a server that predates the field, and then every one is its default.
+  reading?: ReadingPreferences;
+}
+
+export interface ReadingPreferences {
+  font: 'system' | 'serif' | 'monospace';
+  size_percent: 90 | 100 | 110 | 120 | 135 | 150;
+  spacing: 'tight' | 'normal' | 'loose';
+  width: 'narrow' | 'normal' | 'wide' | 'full';
+}
+
+/** Save some of the preferences; the answer is all of them. */
+export async function updateReadingPreferences(
+  changes: Partial<ReadingPreferences>,
+): Promise<ReadingPreferences> {
+  return apiFetch('/settings/reading', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(changes),
+  });
 }
 
 /**
@@ -3362,13 +3382,13 @@ export interface UserProfile {
   // covers a room with no handle yet and a failed lookup, both of which deliver
   // perfectly well (ISSUE-478).
   unavailable_web_rooms?: string[];
-  // Read-only: this profile's `default_room` when it is not being honoured — the
-  // room is archived, gone or no longer theirs, so the bare-`web` heuristic
+  // Read-only: this profile's `default_room` when a bare `web` delivery does not
+  // honour it — the room is archived, gone or no longer theirs, so the heuristic
   // answers instead. Its own key rather than a place in the list above, and its
   // own mark in the picker: an unavailable route swallows the delivery, while an
   // ignored default room only means the delivery lands somewhere the user did
-  // not choose (ISSUE-479). A pin that is merely hidden is not reported — the
-  // next delivery un-hides the room.
+  // not choose (ISSUE-479). An archived pin works again once the user unarchives
+  // the room.
   ignored_default_room?: string;
   // Read-only: the name of the room a bare `web` delivery would land in now,
   // read without creating it; null when the server could not say. The iOS
@@ -4662,7 +4682,12 @@ export interface ChatRoom {
   id: number;
   token: string;
   name: string;
+  /** The viewer put this room away. It stays in the list with the flag
+   * (`isListedRoom`), and no other member is affected. */
   archived: boolean;
+  /** When the viewer archived it, ISO-UTC; null for a room that is not
+   * archived, absent on older backends. */
+  archived_at?: string | null;
   created_at: string;
   updated_at: string;
   /** Set at creation and never changed: no memory in, nothing into long-term
@@ -5083,6 +5108,10 @@ export interface ReceivedMail {
 
 /** Cross-room aggregate views (sidebar All / Unread / Starred). */
 export type ChatView = 'all' | 'unread' | 'starred';
+
+/** What the chat pane can show instead of a room. `archived` lists rooms rather
+ * than messages, so it is not a view `GET /chat/messages` answers. */
+export type ChatPane = ChatView | 'archived';
 
 export interface ChatHistory {
   messages: ChatHistoryMessage[];

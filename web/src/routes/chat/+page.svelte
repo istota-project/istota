@@ -9,7 +9,6 @@
   import {
     Plus,
     MessageSquare,
-    Cloud,
     ChevronDown,
     Star,
     CheckCheck,
@@ -19,6 +18,14 @@
     TriangleAlert,
   } from '@lucide/svelte';
   import PhoneSurfaceIcon from '$lib/components/chat/PhoneSurfaceIcon.svelte';
+  import RoomGlyph from '$lib/components/chat/RoomGlyph.svelte';
+  import ArchivedRooms from '$lib/components/chat/ArchivedRooms.svelte';
+  import {
+    INCOGNITO_ROOM_TITLE,
+    isWhatsAppGroup,
+    phoneRoomTitle,
+    sharedRoomTitle,
+  } from '$lib/components/chat/roomGlyph';
   import ViewFilters from '$lib/components/ViewFilters.svelte';
   import { base } from '$app/paths';
   import {
@@ -32,6 +39,7 @@
     Chip,
     ConfirmDialog,
     CountPill,
+    EmptyState,
     ListRow,
     Alert,
     Button,
@@ -40,7 +48,7 @@
     Input,
   } from '@minot/ui';
   import LoadingOctopus from '$lib/components/chat/LoadingOctopus.svelte';
-  import { isHiddenRoom } from '$lib/stores/roomOrder';
+  import { archivedRooms, isHiddenRoom, isListedRoom } from '$lib/stores/roomOrder';
   import { viewer } from '$lib/fileViewer/store.svelte';
   import { roomColorVar } from '$lib/roomColors';
   import Message from '$lib/components/chat/Message.svelte';
@@ -66,15 +74,20 @@
     placeSteerNotes,
     type MessageReply,
   } from '$lib/stores/segments';
-  import { notifyError, notifyWarning, dismissNotice } from '@minot/ui/stores/notices';
+  import {
+    notifyError,
+    notifySuccess,
+    notifyWarning,
+    dismissNotice,
+  } from '@minot/ui/stores/notices';
   import { online, settledOnline } from '$lib/stores/connectivity';
   import { dropDraft } from '$lib/stores/drafts';
   import { dropQueue, MAX_QUEUED_PER_ROOM } from '$lib/stores/sendQueue';
   import { isImeComposing } from '$lib/platform/input';
   import type {
     ChatAttachment,
+    ChatPane,
     ChatRoom,
-    ChatView,
     MailDiscuss,
     RoomMember,
     RoomOffView,
@@ -111,7 +124,7 @@
 
   type ChatSelection =
     | { kind: 'room'; room: string; task?: number; msg?: number; ts?: string }
-    | { kind: 'view'; view: ChatView }
+    | { kind: 'view'; view: ChatPane }
     | { kind: 'empty' };
   let selectionReady = $state(false);
   // While the URL is read for `init`, which has the list to check a room against.
@@ -130,6 +143,13 @@
       else await session.jumpToMsgId(selection.room, selection.msg);
     } else await session.selectRoomByToken(selection.room);
   }
+
+  const VIEW_LABELS: Record<ChatPane, string> = {
+    all: 'All messages',
+    unread: 'Unread',
+    starred: 'Starred',
+    archived: 'Archived',
+  };
 
   const chatSel = createUrlSelection<ChatSelection>({
     key: 'chat',
@@ -159,8 +179,8 @@
         }
         return selection;
       }
-      if (params.view === 'all' || params.view === 'unread' || params.view === 'starred') {
-        return { kind: 'view', view: params.view };
+      if (params.view && Object.hasOwn(VIEW_LABELS, params.view)) {
+        return { kind: 'view', view: params.view as ChatPane };
       }
       return null;
     },
@@ -176,19 +196,17 @@
   chatSel.start();
 
   // Cross-room views: the transcript pane renders either the active room
-  // ('room') or a read-only aggregate stream (all/unread/starred).
+  // ('room'), a read-only aggregate stream (all/unread/starred), or the
+  // archived rooms.
   const inViewMode = $derived($view !== 'room');
-  const VIEW_LABELS: Record<ChatView, string> = {
-    all: 'All messages',
-    unread: 'Unread',
-    starred: 'Starred',
-  };
   // An email thread the user has not listed goes in the collapsed "Email
-  // threads" group rather than the main list. Both keep the store's activity
-  // order. The listing still carries every room, since a deep link, the
-  // note's `re:` chip and the room stream open a room by finding it there.
-  const mainRooms = $derived($rooms.filter((r) => !isHiddenRoom(r)));
+  // threads" group rather than the main list, and an archived room in neither.
+  // Both lists keep the store's activity order. The listing still carries
+  // every room, since a deep link, the note's `re:` chip and the room stream
+  // open a room by finding it there.
+  const mainRooms = $derived($rooms.filter(isListedRoom));
   const hiddenRooms = $derived($rooms.filter(isHiddenRoom));
+  const archived = $derived(archivedRooms($rooms));
   // Opened by the user, or by a hidden room *becoming* the one on screen.
   // Keyed on a boolean, not on `hiddenRooms`: that is a new array on every
   // room update, and the effect would reopen a group the user closed. A
@@ -338,9 +356,9 @@
      non-null by itself the moment a retry reaches the server. */
   const userId = $derived(identity.live ? identity.user.username || null : null);
   let creatingRoom = $state(false);
+  let newRoomField = $state<HTMLInputElement>();
   let newRoomName = $state('');
   let creatingIncognito = $state(false);
-  const INCOGNITO_ROOM_TITLE = 'Incognito room: nothing here reaches your memory';
   let listEl: HTMLDivElement | undefined = $state();
   // The rows inside the scroller, apart from the composer reserve and fade. Its
   // size is what the content ResizeObserver below watches.
@@ -372,29 +390,11 @@
   // parked question, a held draft and a failed task's retry are acted on here,
   // since none of them is a web turn.
   const readOnlyThread = $derived(!!activeRoom?.read_only && !!activeRoom.email_thread);
-  const isTalkRoom = (room: { origin?: string | null; talk_token?: string | null }) =>
-    room.origin === 'talk' || !!room.talk_token;
-  // One wording for the sidebar row and the header, so the two never disagree
-  // about what the glyph means.
-  const sharedRoomTitle = (room: { origin?: string | null; talk_token?: string | null }) =>
-    isTalkRoom(room) ? 'Shared room, also on Nextcloud Talk' : 'Shared room';
-  // A group room is read-only too (ISSUE-585), so the server says which it is.
-  const isWhatsAppGroup = (room: { phone_surface?: string | null; phone_group?: boolean }) =>
-    room.phone_surface === 'whatsapp' && !!room.phone_group;
-  const phoneRoomTitle = (room: {
-    phone_surface?: string | null;
-    phone_group?: boolean;
-    shared?: boolean;
-  }) =>
-    room.phone_surface === 'sms'
-      ? 'SMS conversation'
-      : room.phone_surface === 'email'
-        ? 'Email conversation'
-        : isWhatsAppGroup(room)
-          ? room.shared
-            ? 'WhatsApp group, shared room'
-            : 'WhatsApp group'
-          : 'WhatsApp conversation';
+  // Archived by this user: read here, and written in only once it is unarchived,
+  // which the server's 409 says as well.
+  const archivedOpen = $derived(!inViewMode && !!activeRoom?.archived);
+  // The last room was archived or removed, so there is nothing to write in.
+  const noRoom = $derived($loaded && !inViewMode && $activeRoomId === null);
 
   // Who may be `@`-mentioned in the open room (ISSUE-578): its members by user
   // id, the viewer's own entry marked, and the bot's name. Only in a shared
@@ -1322,7 +1322,34 @@
       memory: () => (memoryRoom = room),
       notes: () => (notesRoom = room),
       toggleListed: () => void toggleListed(room),
+      setArchived: () => void setArchived(room, !room.archived),
     });
+  }
+
+  // The notice on screen and the room its Undo brings back: only ever the last
+  // one archived, and gone once that room is back.
+  let undoable: { room: number; notice: number } | null = null;
+
+  async function setArchived(room: ChatRoom, archive: boolean) {
+    if (!(await session.setRoomArchived(room.id, archive))) return;
+    if (undoable && (archive || undoable.room === room.id)) {
+      dismissNotice(undoable.notice);
+      undoable = null;
+    }
+    if (!archive) return;
+    const notice = notifySuccess('Room archived', {
+      action: { label: 'Undo', run: () => void setArchived(room, false) },
+    });
+    undoable = { room: room.id, notice };
+  }
+
+  /** The sidebar's own new-room field, in the drawer where the sidebar is one. */
+  async function startNewRoom() {
+    sidebarOpen = true;
+    creatingRoom = true;
+    await tick();
+    // `autofocus` gives way to the button that was clicked, which keeps focus.
+    newRoomField?.focus();
   }
 
   async function toggleListed(room: ChatRoom) {
@@ -1335,7 +1362,7 @@
     }
   }
 
-  function selectView(v: ChatView) {
+  function selectView(v: ChatPane) {
     drawer.run(() => chatSel.push({ kind: 'view', view: v }));
   }
 
@@ -1474,7 +1501,7 @@
     if (id != null) settingsRoom = $rooms.find((r) => r.id === id) ?? null;
   }
 
-  // A delete, a leave and a Talk room's hide all arrive here.
+  // A delete and a leave both arrive here.
   async function deleteRoom() {
     if (!settingsRoom) return;
     const id = settingsRoom.id;
@@ -1533,7 +1560,7 @@
 <AppShell insetBottom={false}>
   {#snippet header()}
     <ShellHeader
-      title={inViewMode ? VIEW_LABELS[$view as ChatView] : activeRoom ? activeRoom.name : 'Chat'}
+      title={inViewMode ? VIEW_LABELS[$view as ChatPane] : activeRoom ? activeRoom.name : 'Chat'}
       onTitleClick={() => (sidebarOpen = !sidebarOpen)}
       titleActionLabel="open rooms"
     >
@@ -1591,7 +1618,7 @@
         <SidebarToggle
           open={sidebarOpen}
           label="Rooms"
-          count={$rooms.length}
+          count={mainRooms.length}
           onclick={() => (sidebarOpen = !sidebarOpen)}
         />
       {/snippet}
@@ -1636,60 +1663,11 @@
 
   {#snippet sidebar()}
     {#snippet roomRow(room: ChatRoom)}
-      {@const isTalk = isTalkRoom(room)}
       {@const unreadCount = room.unread_count ?? 0}
       {@const unread = unreadCount > 0 && room.id !== $activeRoomId}
       {@const waiting = room.id === $activeRoomId ? 0 : ($queuedCounts[room.token] ?? 0)}
       {@const tint = roomColorVar(room.color)}
-      {#snippet roomIcon()}
-        {#if room.incognito}
-          <span
-            class="room-origin"
-            role="img"
-            title={INCOGNITO_ROOM_TITLE}
-            aria-label={INCOGNITO_ROOM_TITLE}
-          >
-            <Icon icon={EyeOff} size="sm" />
-          </span>
-        {:else if room.shared && room.phone_surface !== 'whatsapp'}
-          <!-- More than one human reads this room, so it outranks the
-							     origin glyph: who will see a message matters more than which
-							     surface mirrors it. The Talk fact moves into the title. -->
-          <span
-            class="room-origin shared"
-            role="img"
-            title={sharedRoomTitle(room)}
-            aria-label={sharedRoomTitle(room)}
-          >
-            <Icon icon={Users} size="sm" />
-          </span>
-        {:else if room.phone_surface}
-          <!-- A room bound to a phone thread: an SMS conversation, or a
-							     WhatsApp chat or group. A WhatsApp group keeps its surface
-							     glyph over the shared one, in outline where the private chat's
-							     is filled, and says it is shared in the title (ISSUE-584). -->
-          <span
-            class="room-origin phone"
-            role="img"
-            title={phoneRoomTitle(room)}
-            aria-label={phoneRoomTitle(room)}
-          >
-            <PhoneSurfaceIcon surface={room.phone_surface} group={isWhatsAppGroup(room)} />
-          </span>
-        {:else if isTalk}
-          <!-- Leading origin glyph: a tinted cloud marks a room mirrored
-							     to Nextcloud Talk. Sits in its own flex slot before the
-							     title so it never eats name width or gets clipped by the
-							     title's ellipsis (ISSUE-129). -->
-          <span class="room-origin talk" title="Also on Nextcloud Talk">
-            <Icon icon={Cloud} size="sm" />
-          </span>
-        {:else}
-          <span class="room-origin" title="Web room">
-            <Icon icon={MessageSquare} size="sm" />
-          </span>
-        {/if}
-      {/snippet}
+      {#snippet roomIcon()}<RoomGlyph {room} />{/snippet}
       {#snippet roomCounts()}
         {#if unread}
           <CountPill count={unreadCount} title={`${unreadCount} unread`} />
@@ -1734,11 +1712,12 @@
       <!-- Cross-room views, above the rooms list (mirrors the feeds sidebar's
 			     All / Unread / Starred entries). Selecting one deselects the room. -->
       <ViewFilters
-        current={$view === 'room' ? null : $view}
+        current={$view !== 'room' ? $view : archivedOpen ? 'archived' : null}
         href={(v) => `${base}/chat/?view=${v}`}
         onselect={selectView}
         unread={unreadTotal}
         starred={starredTotal}
+        archived={archived.length}
       />
 
       <!-- Sits with the rooms list it adds to, below the cross-room views. -->
@@ -1747,6 +1726,7 @@
           <!-- svelte-ignore a11y_autofocus -->
           <Input
             bind:value={newRoomName}
+            bind:ref={newRoomField}
             aria-label="New room name"
             placeholder="Room name…"
             autofocus
@@ -1820,139 +1800,165 @@
         </Alert>
       </div>
     {/if}
-    <div class="messages-wrap">
-      <div
-        class="messages"
-        bind:this={listEl}
-        role="log"
-        aria-live="polite"
-        onscroll={onScroll}
-        onpointerdown={onListPointerDown}
-        onpointerup={onListPointerUp}
-        onpointercancel={() => (tapStart = null)}
-      >
-        <!-- Rows show whenever there are any. Without them, the pane is loading
+    {#if $view === 'archived' && $loaded}
+      <ArchivedRooms
+        rooms={archived}
+        menu={roomMenu}
+        onOpen={selectRoom}
+        onUnarchive={(room) => void setArchived(room, false)}
+      />
+    {:else if noRoom}
+      <EmptyState title="No room is open" actionLabel="New room" onaction={startNewRoom}>
+        {#if mainRooms.length}
+          Choose one from the list, or start a new one.
+        {:else if archived.length}
+          Start a new one, or unarchive a room.
+        {:else}
+          Start a new one.
+        {/if}
+      </EmptyState>
+    {:else}
+      <div class="messages-wrap">
+        <div
+          class="messages"
+          bind:this={listEl}
+          role="log"
+          aria-live="polite"
+          onscroll={onScroll}
+          onpointerdown={onListPointerDown}
+          onpointerup={onListPointerUp}
+          onpointercancel={() => (tapStart = null)}
+        >
+          <!-- Rows show whenever there are any. Without them, the pane is loading
              until the room is answered for, and only then empty. -->
-        {#if $messages.length === 0 && !$loaded}
-          <div class="chat-placeholder">
-            {#if $loadRefused}
-              {@render refusedLoad()}
-            {:else}
-              <LoadingOctopus label="Loading messages…" />
-            {/if}
-          </div>
-        {:else if $messages.length === 0}
-          <div class="chat-placeholder">
-            {#if $view === 'unread'}
-              <Icon icon={CheckCheck} size="xl" />
-              <p>All caught up</p>
-            {:else if $view === 'starred'}
-              <Icon icon={Star} size="xl" />
-              <p>Nothing starred yet.</p>
-              <span class="hint">Hover a message and hit the star.</span>
-            {:else if $view === 'all'}
-              <Icon icon={MessageSquare} size="xl" />
-              <p>No messages yet</p>
-            {:else if $offlineTranscript}
-              <!-- An empty room offline is two different facts, and the prompt
+          {#if $messages.length === 0 && !$loaded}
+            <div class="chat-placeholder">
+              {#if $loadRefused}
+                {@render refusedLoad()}
+              {:else}
+                <LoadingOctopus label="Loading messages…" />
+              {/if}
+            </div>
+          {:else if $messages.length === 0}
+            <div class="chat-placeholder">
+              {#if $view === 'unread'}
+                <Icon icon={CheckCheck} size="xl" />
+                <p>All caught up</p>
+              {:else if $view === 'starred'}
+                <Icon icon={Star} size="xl" />
+                <p>Nothing starred yet.</p>
+                <span class="hint">Hover a message and hit the star.</span>
+              {:else if $view === 'all'}
+                <Icon icon={MessageSquare} size="xl" />
+                <p>No messages yet</p>
+              {:else if $offlineTranscript}
+                <!-- An empty room offline is two different facts, and the prompt
                    to ask something is only right for one of them. Nothing is
                    saved for this room — it was never opened with a connection,
                    or its tail has expired — and saying so is the difference
                    between a room that is empty and a room that cannot be read
                    from here. The composer below still queues, which is why the
                    second line says so rather than leaving it to be found. -->
-              <Icon icon={MessageSquare} size="xl" />
-              <p>Nothing from this room is saved on this device.</p>
-              <span class="hint">
-                Its messages are here again when you’re back online. You can still write one — it
-                waits until then.
-              </span>
-            {:else if roomOff}
-              {@render roomOffNotice(roomOff)}
-            {:else}
-              <Icon icon={MessageSquare} size="xl" />
-              <p>
-                {activeRoom
-                  ? `Ask anything in #${activeRoom.name.replace(/^#+/, '')}.`
-                  : 'Ask Istota anything.'}
-              </p>
-              <span class="hint">Configuration help, quick tasks, or one-off questions.</span>
-            {/if}
-          </div>
-        {:else}
-          <!-- Older-history affordance (B3): a spinner while a page loads, a
-				     quiet marker once the start of the conversation is reached. -->
-          <div class="transcript" bind:this={transcriptEl}>
-            {#if $loadRefused}
-              <!-- Only messages waiting to be sent are on screen. -->
-              <div class="chat-placeholder beside-rows">{@render refusedLoad()}</div>
-            {:else if $loadingOlder}
-              <div class="older-status" role="status">Loading older messages…</div>
-            {:else if $loaded && !$hasMore && !$offlineTranscript}
-              <div class="older-status begin">Beginning of conversation</div>
-            {/if}
-            {#each transcriptRows as message, i (message.cid)}
-              {#if message.createdAt && startsNewDay(transcriptRows, i, placed.moved)}
-                <div class="day-divider" role="separator">
-                  <span class="day-label">{dayLabel(message.createdAt)}</span>
-                </div>
+                <Icon icon={MessageSquare} size="xl" />
+                <p>Nothing from this room is saved on this device.</p>
+                <span class="hint">
+                  Its messages are here again when you’re back online.{archivedOpen
+                    ? ''
+                    : ' You can still write one — it waits until then.'}
+                </span>
+              {:else if roomOff}
+                {@render roomOffNotice(roomOff)}
+              {:else if archivedOpen}
+                <Icon icon={MessageSquare} size="xl" />
+                <p>No messages yet</p>
+              {:else}
+                <Icon icon={MessageSquare} size="xl" />
+                <p>
+                  {activeRoom
+                    ? `Ask anything in #${activeRoom.name.replace(/^#+/, '')}.`
+                    : 'Ask Istota anything.'}
+                </p>
+                <span class="hint">Configuration help, quick tasks, or one-off questions.</span>
               {/if}
-              <Message
-                {message}
-                continuation={isContinuation(i)}
-                steerNotes={placed.read?.get(message.cid)}
-                {userName}
-                userId={userId ?? undefined}
-                {userAvatar}
-                {botName}
-                {botAvatar}
-                onConfirm={session.confirm}
-                onReject={session.reject}
-                onToggleStar={session.toggleStar}
-                onDelete={askDeleteMessage}
-                onRetry={inViewMode ? undefined : retryFailedSend}
-                onRetryTask={inViewMode || readOnlyPhone ? undefined : retryFailedTask}
-                retryBusy={busy}
-                onQueueSend={inViewMode ? undefined : releaseQueuedSend}
-                onQueueEdit={inViewMode ? undefined : editQueuedSend}
-                onQueueRemove={inViewMode ? undefined : session.removeQueued}
-                onReply={inViewMode || readOnlyPhone || readOnlyThread ? undefined : stageReply}
-                onJumpToMessage={inViewMode ? undefined : jumpToCitedMessage}
-                onRoomClick={inViewMode ? openRoom : undefined}
-                onJump={(token, taskId) => {
-                  if (get(rooms).some((room) => room.token === token)) {
-                    pushChatJump({ kind: 'room', room: token, task: taskId });
-                  } else {
-                    // Keep the store's missing-room notice without adding an unreachable entry.
-                    void session.jumpToTask(token, taskId);
-                  }
-                }}
-                onOpenRoom={openRoom}
-                onDiscuss={inViewMode ? undefined : discussInPrivate}
-                onImageOpen={viewer.openImages}
-                drafts={draftsForRow(message)}
-                draftActions={inViewMode ? undefined : draftActions}
-                networkRequests={networkRequestsForRow(message)}
-                settledNetworkRequests={settledNetworkRequestsForRow(message)}
-                onNetworkRequestsChanged={inViewMode ? undefined : session.refreshNetworkRequests}
-                onNetworkRequestDecided={inViewMode
-                  ? undefined
-                  : session.recordNetworkRequestDecision}
-                externalDisplay={$externalTurnDisplay}
-                aggregate={inViewMode}
-                unreadMarks={inViewMode && $readOnView}
-                active={message.cid === activeCid}
-                touch={pointerIsTouch}
-                phoneGroup={!inViewMode && !!activeRoom && isWhatsAppGroup(activeRoom)}
-                mentions={mentionTargets}
-              />
-            {/each}
-            {#if roomOff && !inViewMode}
-              {@render roomOffNotice(roomOff)}
-            {/if}
-          </div>
-        {/if}
-        <!-- Bottom reserve: keeps the newest message clear of the docked
+            </div>
+          {:else}
+            <!-- Older-history affordance (B3): a spinner while a page loads, a
+				     quiet marker once the start of the conversation is reached. -->
+            <div class="transcript" bind:this={transcriptEl}>
+              {#if $loadRefused}
+                <!-- Only messages waiting to be sent are on screen. -->
+                <div class="chat-placeholder beside-rows">{@render refusedLoad()}</div>
+              {:else if $loadingOlder}
+                <div class="older-status" role="status">Loading older messages…</div>
+              {:else if $loaded && !$hasMore && !$offlineTranscript}
+                <div class="older-status begin">Beginning of conversation</div>
+              {/if}
+              {#each transcriptRows as message, i (message.cid)}
+                {#if message.createdAt && startsNewDay(transcriptRows, i, placed.moved)}
+                  <div class="day-divider" role="separator">
+                    <span class="day-label">{dayLabel(message.createdAt)}</span>
+                  </div>
+                {/if}
+                <Message
+                  {message}
+                  continuation={isContinuation(i)}
+                  steerNotes={placed.read?.get(message.cid)}
+                  {userName}
+                  userId={userId ?? undefined}
+                  {userAvatar}
+                  {botName}
+                  {botAvatar}
+                  onConfirm={session.confirm}
+                  onReject={session.reject}
+                  onToggleStar={session.toggleStar}
+                  onDelete={askDeleteMessage}
+                  onRetry={inViewMode || archivedOpen ? undefined : retryFailedSend}
+                  onRetryTask={inViewMode || archivedOpen || readOnlyPhone
+                    ? undefined
+                    : retryFailedTask}
+                  retryBusy={busy}
+                  onQueueSend={inViewMode || archivedOpen ? undefined : releaseQueuedSend}
+                  onQueueEdit={inViewMode || archivedOpen ? undefined : editQueuedSend}
+                  onQueueRemove={inViewMode ? undefined : session.removeQueued}
+                  onReply={inViewMode || archivedOpen || readOnlyPhone || readOnlyThread
+                    ? undefined
+                    : stageReply}
+                  onJumpToMessage={inViewMode ? undefined : jumpToCitedMessage}
+                  onRoomClick={inViewMode ? openRoom : undefined}
+                  onJump={(token, taskId) => {
+                    if (get(rooms).some((room) => room.token === token)) {
+                      pushChatJump({ kind: 'room', room: token, task: taskId });
+                    } else {
+                      // Keep the store's missing-room notice without adding an unreachable entry.
+                      void session.jumpToTask(token, taskId);
+                    }
+                  }}
+                  onOpenRoom={openRoom}
+                  onDiscuss={inViewMode ? undefined : discussInPrivate}
+                  onImageOpen={viewer.openImages}
+                  drafts={draftsForRow(message)}
+                  draftActions={inViewMode ? undefined : draftActions}
+                  networkRequests={networkRequestsForRow(message)}
+                  settledNetworkRequests={settledNetworkRequestsForRow(message)}
+                  onNetworkRequestsChanged={inViewMode ? undefined : session.refreshNetworkRequests}
+                  onNetworkRequestDecided={inViewMode
+                    ? undefined
+                    : session.recordNetworkRequestDecision}
+                  externalDisplay={$externalTurnDisplay}
+                  aggregate={inViewMode}
+                  unreadMarks={inViewMode && $readOnView}
+                  active={message.cid === activeCid}
+                  touch={pointerIsTouch}
+                  phoneGroup={!inViewMode && !!activeRoom && isWhatsAppGroup(activeRoom)}
+                  mentions={mentionTargets}
+                />
+              {/each}
+              {#if roomOff && !inViewMode}
+                {@render roomOffNotice(roomOff)}
+              {/if}
+            </div>
+          {/if}
+          <!-- Bottom reserve: keeps the newest message clear of the docked
              composer. A spacer rather than padding on the scroller, because the
              fade below is a sticky child and sticky is constrained to its
              containing block's *content* box — as padding, the reserve would
@@ -1967,11 +1973,11 @@
              exactly the composer's worth of space. Without it the empty
              scroller has no scroll range and `height: 100%` centres in the
              scrollport. -->
-        {#if $messages.length > 0}
-          <div class="composer-reserve" aria-hidden="true"></div>
-        {/if}
-        {#if !inViewMode && $messages.length > 0}
-          <!-- Fade layer, sized to the composer band it sits behind: content
+          {#if $messages.length > 0}
+            <div class="composer-reserve" aria-hidden="true"></div>
+          {/if}
+          {#if !inViewMode && $messages.length > 0}
+            <!-- Fade layer, sized to the composer band it sits behind: content
                scrolling into that band dissolves into the pane fill instead of
                running under the pill at full strength. It is a child of the
                scroller (sticky, pinned to the bottom of the scrollport) rather
@@ -1979,22 +1985,23 @@
                above its own content — an overlay sibling painted over the
                bottom of the scrollbar too, so the thumb dissolved along with
                the text. -->
-          <div class="composer-fade" aria-hidden="true"></div>
+            <div class="composer-fade" aria-hidden="true"></div>
+          {/if}
+        </div>
+        <!-- Jump-to-latest: shown only when scrolled up off the bottom. -->
+        {#if showJumpToLatest}
+          <button
+            class="jump-latest"
+            onclick={jumpToLatest}
+            aria-label="Scroll to latest message"
+            title="Scroll to latest"
+          >
+            <Icon icon={ChevronDown} size="lg" />
+          </button>
         {/if}
       </div>
-      <!-- Jump-to-latest: shown only when scrolled up off the bottom. -->
-      {#if showJumpToLatest}
-        <button
-          class="jump-latest"
-          onclick={jumpToLatest}
-          aria-label="Scroll to latest message"
-          title="Scroll to latest"
-        >
-          <Icon icon={ChevronDown} size="lg" />
-        </button>
-      {/if}
-    </div>
-    {#if !inViewMode}
+    {/if}
+    {#if !inViewMode && !noRoom}
       <!-- Sending is room-scoped; aggregate views are read-only panes.
            Docked over the transcript rather than sharing the column with it, so
            the message list runs the full height of the pane and content passes
@@ -2005,7 +2012,17 @@
            view that has no composer at all; it is the shell's `extras` band
            now, so this condition is back to the one thing the dock is for. -->
       <div class="composer-dock" bind:this={dockEl}>
-        {#if readOnlyThread}
+        {#if archivedOpen && activeRoom}
+          <p class="readonly-notice with-action" role="note">
+            This room is archived.
+            <Button
+              variant="secondary"
+              size="sm"
+              class="touch-target"
+              onclick={() => void setArchived(activeRoom, false)}>Unarchive</Button
+            >
+          </p>
+        {:else if readOnlyThread}
           <!-- The server's 409 says the same thing (`EMAIL_THREAD_READ_ONLY`). -->
           <p class="readonly-notice" role="note">
             This is an email thread. Ask from your private chat and the bot will draft the reply.
@@ -2185,12 +2202,19 @@
   }
   .readonly-notice {
     margin: 0;
-    padding: var(--space-3) var(--space-4);
+    padding: var(--space-3) var(--space-4) max(var(--space-3), var(--safe-bottom));
     text-align: center;
     font-size: var(--text-sm);
     color: var(--text-muted);
     background: var(--surface-base);
     border-top: 1px solid var(--border-default);
+  }
+  .readonly-notice.with-action {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: var(--space-3);
+    --touch-target-h: var(--touch-comfort);
   }
 
   /* Covers the composer's band plus a short run-up above it, so the dissolve is
@@ -2389,21 +2413,6 @@
   .room-name.unread {
     font-weight: var(--weight-bold);
     color: var(--text-primary);
-  }
-  /* Leading origin glyph. Fixed slot before the title so a long room name
-	   still gets the full row width and the icon never enters the title's
-	   truncation box. */
-  .room-origin {
-    flex-shrink: 0;
-    display: inline-flex;
-    align-items: center;
-    color: var(--text-dim);
-  }
-  .room-origin.talk {
-    color: var(--accent-amber);
-  }
-  .room-origin.shared {
-    color: var(--accent-blue);
   }
   .header-phone {
     display: inline-flex;

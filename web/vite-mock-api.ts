@@ -501,6 +501,11 @@ const BIOMARKER_REFS: Array<{
 
 const user = {
   username: 'carol',
+  // What `PUT /settings/reading` changed is kept until the server stops.
+  reading: { font: 'system', size_percent: 100, spacing: 'normal', width: 'normal' } as Record<
+    string,
+    string | number
+  >,
   display_name: 'Carol',
   show_nav_unread_badges: true,
   bot_name: 'Istota',
@@ -570,6 +575,8 @@ interface MockChatRoom {
   token: string;
   name: string;
   archived: boolean;
+  /** When carol archived it; null or absent when she has not. */
+  archived_at?: string | null;
   incognito?: boolean;
   created_at: string;
   updated_at: string;
@@ -1064,6 +1071,28 @@ const mockChatRooms: MockChatRoom[] = [
     created_at: new Date().toISOString(),
     updated_at: new Date().toISOString(),
     group_id: 'reading-circle',
+  },
+  // Archived, for the Archived pane: a web room, and a Talk room whose name is
+  // longer than any row.
+  {
+    id: 61,
+    token: 'web-carol-kitchen',
+    name: 'Kitchen plans',
+    archived: true,
+    archived_at: new Date(Date.now() - 2 * 86400_000).toISOString(),
+    created_at: new Date().toISOString(),
+    updated_at: new Date().toISOString(),
+    color: 'teal',
+  },
+  {
+    id: 62,
+    token: 'talk-summer-trip',
+    name: 'Summer trip with the whole family, trains and hotels, and who brings the tents this time',
+    archived: true,
+    archived_at: new Date(Date.now() - 400 * 86400_000).toISOString(),
+    origin: 'talk',
+    created_at: new Date().toISOString(),
+    updated_at: new Date().toISOString(),
   },
   // Rooms on Talk and WhatsApp that are linked to a group, one per step of
   // handing one over; `MOCK_GROUP_APP_ROOMS` holds who is there and who runs it.
@@ -2943,14 +2972,12 @@ const chatHandler: MockHandler = ({ url, method, body }) => {
 
   if (path === '/istota/api/chat/rooms' && method === 'GET') {
     return {
-      rooms: mockChatRooms
-        .filter((r) => !r.archived)
-        .map((r) => ({
-          ...r,
-          ...mockRoomSharing(r),
-          removal: mockRoomRemoval(r),
-          unread_count: mockUnreadCount(r.token),
-        })),
+      rooms: mockChatRooms.map((r) => ({
+        ...r,
+        ...mockRoomSharing(r),
+        removal: mockRoomRemoval(r),
+        unread_count: r.archived ? 0 : mockUnreadCount(r.token),
+      })),
     };
   }
   if (path === '/istota/api/chat/rooms/read-all' && method === 'POST') {
@@ -3357,7 +3384,10 @@ const chatHandler: MockHandler = ({ url, method, body }) => {
       mockRoomGuestReply.set(room.id, body.guest_reply);
     }
     if (body?.name != null) room.name = String(body.name).slice(0, 80);
-    if (body?.archived != null) room.archived = !!body.archived;
+    if (body?.archived != null && !!body.archived !== room.archived) {
+      room.archived = !!body.archived;
+      room.archived_at = room.archived ? new Date().toISOString() : null;
+    }
     if ('model' in (body ?? {})) {
       const model = String(body.model || '').trim();
       // The server's 422 for a model it cannot resolve, judged only on a new
@@ -4271,6 +4301,20 @@ function pad(n: number): string {
   return n < 10 ? `0${n}` : String(n);
 }
 
+// Every element `lib/styles/reading.css` has a rule for, in one post.
+const mockLongPost = `<h1>What the crane taught us</h1>
+<p>The crane came back from repair on a Tuesday, with <a href="https://example.com/crane">a report</a> nobody had asked for.</p>
+<h3>Three lessons</h3>
+<ol><li>Grease it <strong>before</strong> winter.</li><li><p>Write down the load.</p></li><li>Keep a spare pin.</li></ol>
+<ul><li>A blue oar</li><li>A rope, 20 m</li></ul>
+<blockquote><p>Never trust a gauge that has not moved for a day.</p></blockquote>
+<figure><img src="https://picsum.photos/seed/feed-crane/900/500" alt="The crane"><figcaption>The crane, back at the quay.</figcaption></figure>
+<p>Run <code>crane --test</code> and wait for the lamp:</p>
+<pre>lift 06:10  load 4.1 t
+lower 06:25 load 0.0 t, and a line long enough to scroll sideways in a narrow column of text</pre>
+<hr>
+<table><tr><th>Part</th><th>Cost</th></tr><tr><td>Pin</td><td>18.50</td></tr></table>`;
+
 /** Footnotes as a mail carries them, its ids and classes already gone. */
 const MOCK_FOOTNOTES =
   '<p>The pier was rebuilt twice<span>¹</span> and never finished,<span>²</span> though the ' +
@@ -4349,8 +4393,10 @@ function generateMockEntries(): MockEntry[] {
         : undefined,
       url: `${feed.site_url}/posts/${i + 1}`,
       content:
-        `<p>${snippet}</p><p>This is mock content number ${i + 1}, served by the dev mock API.</p>` +
-        (i % 12 === 2 ? MOCK_FOOTNOTES : ''),
+        i === 1
+          ? mockLongPost
+          : `<p>${snippet}</p><p>This is mock content number ${i + 1}, served by the dev mock API.</p>` +
+            (i % 12 === 2 ? MOCK_FOOTNOTES : ''),
       images,
       duplicate_image_count: duplicateImageCount,
       // Every 9th post stands in for an Are.na Embed block, so the play
@@ -5447,6 +5493,26 @@ function mockNoteStem(content: string): string {
     .trim();
   if (/[\p{L}\p{N}]/u.test(stem)) return stem;
   return new Date().toISOString().slice(0, 16).replace('T', ' ').replace(':', '.');
+}
+
+const MOCK_READING_CHOICES: Record<string, (string | number)[]> = {
+  font: ['system', 'serif', 'monospace'],
+  size_percent: [90, 100, 110, 120, 135, 150],
+  spacing: ['tight', 'normal', 'loose'],
+  width: ['narrow', 'normal', 'wide', 'full'],
+};
+
+function mockReadingRoutes(url: string, method: string, body: unknown) {
+  if (url !== '/istota/api/settings/reading') return undefined;
+  if (method !== 'PUT') return user.reading;
+  const changes = Object.entries((body ?? {}) as Record<string, string | number>);
+  for (const [field, value] of changes) {
+    if (!MOCK_READING_CHOICES[field]?.includes(value)) {
+      return { __status: 400, error: 'invalid_field', detail: `${field} is not valid`, field };
+    }
+  }
+  Object.assign(user.reading, Object.fromEntries(changes));
+  return user.reading;
 }
 
 const quickNotesHandler: MockHandler = ({ url, method, body }) => {
@@ -16576,6 +16642,7 @@ const handlers: MockHandler[] = [
   ({ url, method, body }) => mockAliasRoutes(url, method, body),
   ({ url, method, body }) => mockForgeAccountRoutes(url, method, body),
   ({ url }) => (url === '/istota/api/me' ? user : undefined),
+  ({ url, method, body }) => mockReadingRoutes(url, method, body),
   // The mock has no session to end: both answer, and the sign-in page opens.
   ({ url, method }) =>
     method === 'POST' && ['/istota/logout', '/istota/api/account/sign-out-everywhere'].includes(url)

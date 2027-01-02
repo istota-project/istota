@@ -65,9 +65,30 @@ def test_the_table(host_absent, outcome, remark, due):
     assert email_note_due(host_absent=host_absent, outcome=outcome, remark=remark) is due
 
 
-def test_an_unknown_outcome_is_refused():
+#: On a thread its host archived. A new outcome needs a line here.
+DUE_WHEN_QUIET = {
+    "held": True,
+    "parked": True,
+    "failed": True,
+    "sent": False,
+    "none": False,
+    "own_address": False,
+    "no_thread": False,
+}
+
+
+@pytest.mark.parametrize("remark", ["", "They mean Friday."])
+@pytest.mark.parametrize("host_absent", [True, False])
+@pytest.mark.parametrize("outcome", private_replies.NOTE_OUTCOMES)
+def test_a_quiet_thread_notes_only_what_needs_its_host(outcome, host_absent, remark):
+    assert email_note_due(host_absent=host_absent, outcome=outcome, remark=remark,
+                          quiet=True) is DUE_WHEN_QUIET[outcome]
+
+
+@pytest.mark.parametrize("quiet", [True, False])
+def test_an_unknown_outcome_is_refused(quiet):
     with pytest.raises(ValueError):
-        email_note_due(host_absent=True, outcome="maybe", remark="")
+        email_note_due(host_absent=True, outcome="maybe", remark="", quiet=quiet)
 
 
 # ---------------------------------------------------------------------------
@@ -85,11 +106,15 @@ def _settle_first(db_path, task_ids):
         conn.execute("UPDATE tasks SET status = 'completed' WHERE id = ?", (task_ids[0],))
 
 
-def _absent_turn(config, db_path, body="Can we move dinner to Friday?"):
-    """Alice writes to the bot alone on the host's thread."""
+def _absent_turn(config, db_path, body="Can we move dinner to Friday?", archived_by=None):
+    """Alice writes to the bot alone on the host's thread, which ``archived_by``
+    archived before."""
     first = _start_thread(config)
     private = _private_room(db_path)
     _settle_first(db_path, first)
+    if archived_by is not None:
+        with db.get_db(db_path) as conn:
+            assert db.set_room_archived_for(conn, _room_token(config), archived_by, True)
     (task_id,) = _poll(config, sender=ALICE, to=(BOT,), cc=(BOB,),
                        message_id="<a2@ext.example>", references=ROOT, body=body)
     return task_id, private
@@ -249,6 +274,44 @@ class TestTheNote:
         assert len(_notes(db_path, private)) == 1
         assert len(_rows(db_path, "SELECT id FROM notifications WHERE source = 'task_alert' "
                          "AND dedup_key = ?", (f"private-note:{task_id}",))) == 1
+
+
+class TestAnArchivedThread:
+    """Mail on a thread its host archived is answered as before, and told to them
+    only when something needs them."""
+
+    @pytest.mark.parametrize(("archived_by", "step"), [
+        (HOST, "no note due (sent)"),
+        (None, "note written (sent)"),
+        ("bob", "note written (sent)"),
+    ])
+    def test_a_reply_that_went_out_is_no_note(self, config, db_path, archived_by, step):
+        task_id, private = _absent_turn(config, db_path, archived_by=archived_by)
+        reply, push = _complete(config, "They mean Friday the 9th.", task_id=task_id,
+                                deferred_body="Friday works.")
+
+        assert len(reply) == 1
+        assert len(_notes(db_path, private)) == (0 if archived_by == HOST else 1)
+        assert _step_lines(db_path, task_id)[0] == [f"Email note step: {step}"]
+        if archived_by == HOST:
+            assert not push.called
+            assert _rows(db_path, "SELECT id FROM notifications") == []
+
+    def test_a_held_reply_is_still_a_note(self, config, db_path):
+        task_id, private = _absent_turn(config, db_path, archived_by=HOST)
+        config.users[HOST].trusted_email_senders = []
+        reply, _ = _complete(config, "Friday works.", task_id=task_id,
+                             deferred_body="Friday works.")
+
+        assert len(reply) == 0
+        (note,) = _notes(db_path, private)
+        assert "Reply waiting for your approval." in note["body"]
+
+    def test_a_parked_question_is_still_a_note(self, config, db_path):
+        task_id, private = _absent_turn(config, db_path, archived_by=HOST)
+        _complete(config, "Shall I tell Alice Friday works? Please confirm.", task_id=task_id)
+        (note,) = _notes(db_path, private)
+        assert "Question for you." in note["body"]
 
 
 def _parts(db_path, private):

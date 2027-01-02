@@ -146,6 +146,18 @@ async def test_rooms_and_forge_identity_are_checked(signed_client, config):  # n
         assert response.status_code == 400
 
 
+async def test_a_grant_may_name_an_archived_room(signed_client, config):  # noqa: F811 -- imported fixture
+    base = "/istota/api/settings/credentials"
+    with db.get_db(config.db_path) as conn:
+        room = db.create_web_chat_room(conn, "alice", "Personal")
+        db.set_room_archived_for(conn, room.token, "alice", True)
+    assert (await signed_client.get(base)).json()["rooms"] == [{"token": room.token, "name": "Personal"}]
+    response = await signed_client.put(base + "/portal", json={"scope_mode": "rooms", "rooms": [room.token]},
+                                       headers={"Origin": "https://example.com"})
+    assert response.status_code == 200
+    assert response.json()["grant"]["rooms"] == [room.token]
+
+
 async def test_deleted_room_can_be_removed_from_grant(signed_client, config):  # noqa: F811 -- imported fixture
     base = "/istota/api/settings/credentials"
     origin = {"Origin": "https://example.com"}

@@ -160,7 +160,7 @@ A task with an email target that composed no mail sends none, since the model ma
 
 ## Threads and notes
 
-`transport/email/threads.py` makes a room when the bot sends to somebody else (`register_sent_thread`) or a received mail qualifies. `threads.intake_facts` and `thread_addressed` decide whether the bot is asked. `threads.new_text` cuts quoted text: an attribution line in English, German or French, lines with `>`, a forwarded block, Outlook's quoted header. Any other form of quoting is read as new text. `transport/email/mail_card.py` holds what is stored for the card in web chat.
+`transport/email/threads.py` makes a room when the bot sends to somebody else (`register_sent_thread`) or a received mail qualifies. `threads.intake_facts` and `thread_addressed` decide whether the bot is asked. `threads.new_text` cuts quoted text, with the patterns in `reading/quotes.py`: an attribution line in English, German, French, Polish, Spanish or Italian, lines with `>`, a forwarded block, Outlook's quoted header. In the last three languages the line also needs a digit or an email address. Any other form of quoting is read as new text. `transport/email/mail_card.py` holds what is stored for the card in web chat.
 
 An answer to the host's own question goes out unheld only for the task that mail created, under a DMARC pass with `authserv_id`, and only to exactly the recipients of a reply-all to it (`threads.host_asked`).
 

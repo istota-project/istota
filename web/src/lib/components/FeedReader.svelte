@@ -2,14 +2,14 @@
   import { tick, untrack } from 'svelte';
   import { FileText, Play, Star, ExternalLink } from '@lucide/svelte';
   import { Icon, Modal, IconButton, Timestamp } from '@minot/ui';
+  import ReadingBody from '$lib/components/reading/ReadingBody.svelte';
   import MediaPreview from '$lib/components/viewer/MediaPreview.svelte';
   import type { FeedEntry } from '$lib/api';
   import { updateEntryStarred } from '$lib/api';
   import { fileKind, inlineMedia, linkUrl, playerUrl, providerLabel } from '$lib/feeds/embed';
   import { withFootnotes } from '$lib/feeds/footnotes';
-  import { postLinks } from '$lib/feeds/prose';
+  import { reading } from '$lib/reading/preferences.svelte';
   import { bodyText, isPicturePost, postTitle, titleRepeatsBody } from '$lib/feeds/title';
-  import '$lib/styles/feedProse.css';
   import { isEditableTarget } from '@minot/ui/ui/editableTarget';
   import { notifyError } from '@minot/ui/stores/notices';
   import { latest } from '@minot/ui/ui/latest';
@@ -43,6 +43,14 @@
   let current = $state<number | null>(null);
   const pageLoads = latest();
   let loadingMore = $state(false);
+
+  // The column, 40px beside it and the border, within the window.
+  const dialogWidth = $derived(
+    reading.current.width === 'full'
+      ? '100vw'
+      : // design-lint-allow: a reading preference, set on the document root.
+        'calc(var(--reading-width, 40rem) + 2 * 40px + 2px)',
+  );
 
   $effect(() => {
     current = index;
@@ -268,7 +276,7 @@
   <Modal
     open={true}
     variant="viewer"
-    width="calc(40rem + 2 * 40px + 2px)"
+    width={dialogWidth}
     title={entry.feed.title || 'Feed entry'}
     bodyKey={entry.id}
     onOpenAutoFocus={focusPost}
@@ -396,8 +404,8 @@
           {/if}
 
           {#if entry.content}
-            <div class="reader-content prose feed-prose" use:articleMedia use:postLinks>
-              {@html withFootnotes(entry.content, entry.id)}
+            <div class="reader-content">
+              <ReadingBody html={withFootnotes(entry.content, entry.id)} media={articleMedia} />
             </div>
           {/if}
         </article>
@@ -439,13 +447,17 @@
     /* What the panel leaves a picture once its header, the page's margins and
        a line of caption are taken off, so a portrait one is seen whole. */
     --reader-media-max: max(16rem, calc(100dvh - 12rem - var(--safe-top) - var(--safe-bottom)));
-    max-width: 40rem;
+    /* design-lint-allow: a reading preference, set on the document root. */
+    max-width: var(--reading-width, 40rem);
     margin-inline: auto;
     padding-block: var(--space-3) var(--space-4);
   }
 
+  /* Grows with the text, or the first heading under it would pass it. */
   .reader-title {
-    font-size: var(--text-xl);
+    font-family: var(--reading-font, inherit);
+    /* design-lint-allow: a reading preference, set on the document root. */
+    font-size: calc(var(--text-xl) * var(--reading-size, 1));
     line-height: var(--leading-tight);
     margin: 0 0 var(--space-4);
     color: var(--text-primary);
@@ -453,7 +465,8 @@
     overflow-wrap: anywhere;
   }
   .picture-post .reader-title {
-    font-size: var(--text-base);
+    /* design-lint-allow: a reading preference, set on the document root. */
+    font-size: calc(var(--text-base) * var(--reading-size, 1));
     line-height: var(--leading-snug);
     margin-bottom: var(--space-2);
     text-wrap: wrap;
@@ -604,10 +617,8 @@
   }
 
   .reader-content {
-    --feed-heading: var(--text-lg);
-    --feed-media-max: var(--reader-media-max);
+    --reading-heading: var(--text-lg);
+    --reading-media-max: var(--reader-media-max);
     color: var(--text-reading);
-    font-size: var(--text-base);
-    line-height: var(--leading-relaxed);
   }
 </style>

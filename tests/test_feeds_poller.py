@@ -1447,7 +1447,7 @@ UNSAFE_URLS = [
 class TestSafeHttpUrl:
     @pytest.mark.parametrize("url", UNSAFE_URLS)
     def test_refuses_anything_but_http_with_a_host(self, url):
-        from istota.feeds.models import safe_http_url
+        from istota.lib.web_url import safe_http_url
         assert safe_http_url(url) is None
 
     @pytest.mark.parametrize("url,expected", [
@@ -1456,11 +1456,11 @@ class TestSafeHttpUrl:
         ("  https://example.com/a  ", "https://example.com/a"),
     ])
     def test_keeps_http_and_https(self, url, expected):
-        from istota.feeds.models import safe_http_url
+        from istota.lib.web_url import safe_http_url
         assert safe_http_url(url) == expected
 
     def test_empty_and_none_are_none(self):
-        from istota.feeds.models import safe_http_url
+        from istota.lib.web_url import safe_http_url
         assert safe_http_url(None) is None
         assert safe_http_url("") is None
 

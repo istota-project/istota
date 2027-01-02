@@ -1052,12 +1052,17 @@ def _write_email_note(config, task, *, thread_token: str | None, result: str,
 
     try:
         with db.get_db(config.db_path) as conn:
+            kept = is_kept(conn, config, task.user_id)
             if thread_token is None:
                 # Only where nobody reads the mailbox is the mail itself news.
-                if not is_kept(conn, config, task.user_id):
+                if not kept:
                     return "not an email thread"
+                quiet = False
                 outcome = _threadless_reply_outcome(conn, task)
             else:
+                # The notes of an account nobody reads go to its keepers, who
+                # did not archive the thread.
+                quiet = not kept and db.is_room_dismissed(conn, thread_token, task.user_id)
                 outcome = _thread_reply_outcome(conn, config, task, thread_token,
                                                 delivery_failed=delivery_failed)
             remark = private_replies.email_note_remark(result, mailed)
@@ -1069,7 +1074,7 @@ def _write_email_note(config, task, *, thread_token: str | None, result: str,
             account_log.queue_turn(conn, config, task, outcome=outcome, remark=remark, mailed=mailed)
             if not private_replies.email_note_due(
                     host_absent=bool(task.host_absent) or thread_token is None,
-                    outcome=outcome, remark=due_remark):
+                    outcome=outcome, remark=due_remark, quiet=quiet):
                 return f"no note due ({outcome})"
             note, body = private_replies.deliver_email_note(
                 conn, config, task, outcome=outcome, remark=remark, no_action=no_action, mailed=mailed,

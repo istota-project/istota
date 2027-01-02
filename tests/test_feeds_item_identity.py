@@ -147,3 +147,43 @@ def test_a_title_keyed_row_is_rekeyed_once_and_then_left_alone(tmp_path):
 
     assert len(entries) == 1
     assert entries[0].guid.startswith("sha256:") and entries[0].status == "read"
+
+
+CLUTTERED = _rss(
+    "<item><title>Tides</title><description><![CDATA["
+    '<div style="display:none">Preview words</div>'
+    '<p><img src="https://pier.example.com/a.jpg" alt="Pier">High '
+    '<img src="https://s.w.org/images/core/emoji/15/72x72/1f30a.png" alt="\U0001f30a" class="wp-smiley">'
+    " water&nbsp;at four.</p>"
+    '<img src="https://stats.example.com/p.gif" width="1" height="1">'
+    "]]></description></item>"
+)
+UNCLEANED = "Preview words High water at four."
+
+
+def test_a_cleaned_item_keeps_the_identity_it_had(tmp_path):
+    """The guid is what this item was stored under before posts were cleaned."""
+    path = _db(tmp_path)
+
+    [entry] = _poll(path, CLUTTERED)
+
+    assert entry.guid == "sha256:88fc489ee1a6aa5a6dc0b72069df242c"
+    assert entry.content_html == "<p>High \U0001f30a water&nbsp;at four.</p>"
+    assert entry.content_text == "High \U0001f30a water at four."
+    assert entry.image_urls == ["https://pier.example.com/a.jpg"]
+
+
+def test_an_item_stored_uncleaned_does_not_arrive_again(tmp_path):
+    """Under its hash, or under the bare title from before ISSUE-1087."""
+    path = _db(tmp_path)
+    for guid in ("sha256:88fc489ee1a6aa5a6dc0b72069df242c", "Tides"):
+        _poll(path, CLUTTERED)
+        with feeds_db.connect(path) as conn:
+            conn.execute("UPDATE feed_entries SET guid = ?, content_text = ?, status = 'read'",
+                         (guid, UNCLEANED))
+            conn.commit()
+
+        [entry] = _poll(path, CLUTTERED, now=NOW + timedelta(hours=1))
+
+        assert entry.status == "read" and entry.guid.startswith("sha256:")
+        assert entry.content_text == "High \U0001f30a water at four."
