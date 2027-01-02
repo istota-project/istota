@@ -22,7 +22,8 @@ MAILS = sorted((Path(__file__).parent / "fixtures/mail_html").glob("*.html"))
 HEAD = (
     '<!doctype html><html><head><meta charset="utf-8">'
     '<meta http-equiv="x-dns-prefetch-control" content="off">'
-    "<style>html{color-scheme:light;background:#fff}body{overflow-x:auto!important}</style>"
+    "<style>html{color-scheme:light}"
+    "body{background:#fff;box-sizing:border-box;overflow-x:auto!important}</style>"
 )
 
 
@@ -31,9 +32,8 @@ def _document(html, image_url=lambda url: None, **kwargs):
 
 
 def _body(html, **kwargs):
-    """What is inside the `<div>` that stands for the mail's `<body>`."""
     document = _document(html, **kwargs).html
-    return re.fullmatch(r".*</head><body><div[^>]*>(.*)</div></body></html>", document, re.S)[1]
+    return re.fullmatch(r".*</head><body[^>]*>(.*)</body></html>", document, re.S)[1]
 
 
 def _sheets(html):
@@ -195,14 +195,15 @@ class TestTheSendersDesign:
         ("<body dir=sideways onload=alert(1) background=https://x.test/a>", ""),
         ("<body style=color:red><body style=color:blue>", ' style="color:red"'),
     ])
-    def test_the_page_is_a_div(self, html, attributes):
-        """`<body>` cannot be kept, and a stray end tag does not close its `<div>`."""
+    def test_the_page_keeps_its_look(self, html, attributes):
+        """On our own `<body>`, so that its colour reaches the edges of the frame
+        and a margin of the sender's replaces the browser's."""
         out = _document(html + "a</div></body></html><p>b</p>").html
-        assert out == f"{HEAD}</head><body><div{attributes}>a<p>b</p></div></body></html>"
+        assert out == f"{HEAD}</head><body{attributes}>a<p>b</p></body></html>"
 
     def test_light_unless_dark_is_wanted(self):
         out = _document("a", dark_ok=True).html
-        assert "html{color-scheme:light dark}" in out and "background" not in out
+        assert "html{color-scheme:light dark}body{box-sizing" in out and "background" not in out
 
     def test_the_title_goes_with_its_text(self):
         assert _body("<head><title>A <b>\nsubject</title></head><p>a</p>") == "<p>a</p>"
@@ -248,7 +249,7 @@ class TestStylesheets:
     def test_a_lone_surrogate_can_be_sent(self):
         html = "<style media='\ud800'>a{}</style><body class='\ud800'>\ud800"
         assert _document(html).html.encode().endswith(
-            b"<style media=\"?\">a{}</style></head><body><div class=\"?\">?</div></body></html>")
+            b"<style media=\"?\">a{}</style></head><body class=\"?\">?</body></html>")
 
     def test_not_in_an_attribute(self):
         html = '<p title="<style>a{}</style>">b</p>'

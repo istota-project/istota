@@ -137,8 +137,8 @@ def original_document(
             tags=_TAGS, attributes=_ATTRIBUTES, url_schemes=[*ALLOWED_PROTOCOLS, "cid"],
             attribute_filter=_filter_attribute, set_attributes={"a": _LINK},
         )
-        # Put around it afterwards, so that a stray end tag cannot close it. The
-        # pass that decides the pictures checks it with the rest.
+        # No pass keeps a <body>, so its attributes go through this one on a <div>
+        # around the rest. Around the clean HTML: a stray end tag would close it.
         shown, blocked = map_images(
             f"<div{_page_attributes(**page)}>{body}</div>", image_url,
             tags=_TAGS, attributes=_ATTRIBUTES, url_schemes=ALLOWED_PROTOCOLS,
@@ -158,13 +158,18 @@ def _filter_attribute(tag: str, name: str, value: str) -> str | None:
 
 
 def _document(body: str, sheets: list[str], dark_ok: bool) -> str:
-    look = "color-scheme:light dark" if dark_ok else "color-scheme:light;background:#fff"
+    """``body`` is the ``<div>`` that becomes the ``<body>``."""
+    scheme, paper = ("light dark", "") if dark_ok else ("light", "background:#fff;")
+    content = body.removeprefix("<div").removesuffix("</div>")
     return (
         '<!doctype html><html><head><meta charset="utf-8">'
         # Chromium looks up the host of each link on a page served over http.
         '<meta http-equiv="x-dns-prefetch-control" content="off">'
-        f"<style>html{{{look}}}body{{overflow-x:auto!important}}</style>"
-        f"{''.join(sheets)}</head><body>{body}</body></html>"
+        # The white is the body's, since a colour on <html> would keep the
+        # sender's from reaching the edges of the frame.
+        f"<style>html{{color-scheme:{scheme}}}"
+        f"body{{{paper}box-sizing:border-box;overflow-x:auto!important}}</style>"
+        f"{''.join(sheets)}</head><body{content}</body></html>"
     )
 
 
@@ -182,8 +187,7 @@ def _colour(name: str, value: str | None) -> str:
 def _page_attributes(
     html: dict[str, str] | None = None, body: dict[str, str] | None = None,
 ) -> str:
-    """What ``<html>`` and ``<body>`` say about the page, for the ``<div>`` in
-    their place."""
+    """What ``<html>`` and ``<body>`` say about the page."""
     body = body or {}
     kept = {**(html or {}), **body}
     kept["style"] = (
