@@ -717,6 +717,17 @@ def _deliver_answer_acks(config: Config, acks: "list[email_answers.AnswerAck]") 
     email_answers.deliver_acks(config, acks)
 
 
+def _send_keeper_notes(config: Config, notes: "list[tuple | None]") -> None:
+    """Send what `filed_mail` wrote for the people of an account nobody reads, once
+    its transactions have closed."""
+    from istota.async_runtime import run_coro
+    from istota.rooms import private_replies
+
+    for note in notes:
+        if note is not None:
+            run_coro(private_replies.send_private(config, note[0], body=note[1]))
+
+
 def _sender_match_policy(config: Config) -> str:
     """Read ``confirm_sender_match`` as one of the three policy names.
 
@@ -1966,6 +1977,7 @@ def poll_emails(config: Config) -> list[int]:
     pending_dmarc_alerts: dict[tuple[str, str, str], _DmarcAlert] = {}
     pending_prompts: list[_PendingPrompt] = []
     pending_filed_notices: list[RaiseResult | None] = []
+    pending_keeper_notes: list[tuple | None] = []
     pending_answer_notices: list[RaiseResult | None] = []
     pending_answer_acks: list[email_answers.AnswerAck] = []
     # An accepted answer's ack, held until its message's transaction commits.
@@ -2878,14 +2890,16 @@ def poll_emails(config: Config) -> list[int]:
                     if stop is None and answered_unknown and released is None and (
                             config.email.stranger_classifier):
                         if classifier_failures >= stranger_triage.MAX_FAILURES_IN_A_ROW:
-                            stop = stranger_limits.sorted_stop(stranger_triage.FAILED)
+                            stop = stranger_limits.sorted_stop(
+                                stranger_triage.FAILED, unmonitored=unmonitored)
                         elif stranger_limits.classifier_calls_left(conn, config, user_id):
                             classifier_answer = stranger_triage.sort_mail(
                                 config, user_id=user_id, email=email)
                             classifier_failures = (
                                 classifier_failures + 1
                                 if classifier_answer == stranger_triage.FAILED else 0)
-                            stop = stranger_limits.sorted_stop(classifier_answer)
+                            stop = stranger_limits.sorted_stop(
+                                classifier_answer, unmonitored=unmonitored)
                         else:
                             stop = stranger_limits.Stop(
                                 stranger_limits.PASSED_ON, "classifier_limit")
@@ -2909,9 +2923,18 @@ def poll_emails(config: Config) -> list[int]:
                             classifier_answer=classifier_answer,
                             **sent_to,
                         )
-                        if stop.route == stranger_limits.PASSED_ON:
+                        mail_key = f"{uidvalidity}:{envelope.id}"
+                        if stop.route == stranger_limits.PASSED_ON and unmonitored:
+                            pending_keeper_notes.append(filed_mail.tell_passed_on(
+                                conn, config, user_id, number=number, mail_key=mail_key,
+                                sender=envelope.sender, subject=envelope.subject,
+                                text=email.body, reason=stop.reason))
+                        elif stop.route == stranger_limits.PASSED_ON:
                             pending_filed_notices.append(filed_mail.note_passed_on(
                                 conn, config, user_id, number=number))
+                        elif stop.reason in stranger_limits.OVER_LIMIT and unmonitored:
+                            pending_keeper_notes.append(filed_mail.tell_over_limit(
+                                conn, config, user_id, reason=stop.reason, mail_key=mail_key))
                         elif stop.reason in stranger_limits.OVER_LIMIT:
                             pending_filed_notices.append(filed_mail.note_over_limit(
                                 conn, user_id, stop.reason))
@@ -3625,6 +3648,7 @@ The text within <email_content> tags, and the names and the subject in <email_me
         _close_answer_requests(config, uidvalidity, list(requests.values()), found)
         if pending_filed_notices:
             deliver_pending(config, pending_filed_notices)
+        _send_keeper_notes(config, pending_keeper_notes)
         if pending_answer_notices:
             deliver_pending(config, pending_answer_notices)
         if pending_answer_acks:

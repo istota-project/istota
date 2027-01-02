@@ -1037,7 +1037,7 @@ CREATE INDEX IF NOT EXISTS idx_mail_job_sends_thread
 CREATE TABLE IF NOT EXISTS mail_log_entries (
     id INTEGER PRIMARY KEY,
     account_id TEXT NOT NULL,
-    entry_key TEXT NOT NULL,        -- 'mail:<task>' or 'draft:<draft>'
+    entry_key TEXT NOT NULL,        -- 'mail:<task>', 'draft:<draft>' or 'passed-on:<uidvalidity>:<uid>'
     task_id INTEGER,
     content TEXT,
     created_at TEXT NOT NULL DEFAULT (datetime('now')),

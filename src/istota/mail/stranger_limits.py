@@ -189,10 +189,15 @@ def classifier_calls_left(conn: sqlite3.Connection, config: Config, user_id: str
     ).fetchone()[0] < limit
 
 
-def sorted_stop(answer: str) -> Stop | None:
-    """What the first-mail classifier's ``answer`` does. Only a clear ``answer``
-    starts a run, and only a clear ``file`` leaves nobody told."""
-    if answer == stranger_triage.ANSWER:
+def sorted_stop(answer: str, *, unmonitored: bool) -> Stop | None:
+    """What the first-mail classifier's ``answer`` does. Only a clear ``file``
+    leaves nobody told.
+
+    Mail a person should decide about starts a run on an account nobody reads: its
+    instructions say what to do, and its people get a note either way. Elsewhere
+    the user has the mail in front of them, and it is left alone.
+    """
+    if answer == stranger_triage.ANSWER or (unmonitored and answer == stranger_triage.PERSON):
         return None
     if answer == stranger_triage.FILE:
         return Stop(NOT_ANSWERED, "file")

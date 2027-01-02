@@ -120,14 +120,18 @@ With `[security] skill_proxy_enabled = false` the skill CLIs do not learn who wr
 | `executor._email_room_card`, `_correspondent_line` | The prompt says that nobody reads the mailbox, that somebody will follow up, and that Istota keeps the log |
 | `private_replies._tell_keepers` | One bell row on the account, and the note in a room as well: a person's private room, or the group's. A mail answered with `NO_ACTION:` is a quiet row, listed and not counted |
 | `mail/note_answers.py` | A keeper's message in the note's room, passed on to a copy of the mail's own task. `tasks.keeper_answer` holds the words |
-| `private_replies.tell_mail_failed` | The row and the log entry for a turn that failed for good. `scheduler.report_interrupted_mail` finds the ones a restart cut off, by the missing log entry |
+| `stranger_limits.sorted_stop`, `stranger_triage.sorted_for_person` | Mail the classifier sorted as `person` runs. The run is told so in the system half, and its note is never quiet |
+| `filed_mail.tell_passed_on`, `tell_over_limit` | The note, the alert and the log entry for mail with no run. The poll sends them after its transaction |
+| `private_replies.tell_mail_failed` | The note, the row and the log entry for a turn that failed for good. `scheduler.report_interrupted_mail` finds the ones a restart cut off, by the missing log entry |
 | `keepers.alert_without_keepers` | A row for each admin when nobody is left, written where a person or group goes away and once a day in the cleanup |
 
 **A keeper's answer in words.** The keeper's own assistant sees the notes in the room, with sender and subject fenced, and calls `istota-skill email answer-note <number>`. The command takes the words from the transcript and has no argument for them, so the assistant cannot add anything it knows about the keeper. The words reach the account's turn in the system half of the prompt and never beside the mail, where a sender could imitate them. `note_answers.releases` lets that one reply past the outbound gate while the person still answers for the account.
 
+**Mail with no run.** `private_replies.post_unanswered` builds the note and escapes every word of the sender, whom often nobody proved. Its reference is `private-pass_on:mail:<uidvalidity>:<uid>`, and the log entry's key `passed-on:<uidvalidity>:<uid>`: the number of the `processed_emails` row is given out again once the table is empty, so it only names the mail to people. A mail whose log entry exists is not told again. `email_passed_on_hourly_limit` counts in the params of the account's `mail-passed-on` row, which also works where there is no room.
+
 How the bell and the pushes reach several readers is in [Web](web.md#accounts-with-several-readers).
 
-**The log** (`mail/account_log.py`). Entries are queued in `mail_log_entries` in the transaction that decides what they say, and the scheduler's `mail-log` gate appends them to `mail-log/YYYY-MM.md` in the account's bot folder. The row's key, `mail:<task>` or `draft:<draft>`, stops a repeat. The file is never read to decide anything, since it holds text a sender chose, and it is opened through `sandbox.confined`, since the account's own tasks can write there. A mail with no Message-ID has no thread room, so its turn writes no note and only a failure is logged. A run stopped with `!stop` is not logged.
+**The log** (`mail/account_log.py`). Entries are queued in `mail_log_entries` in the transaction that decides what they say, and the scheduler's `mail-log` gate appends them to `mail-log/YYYY-MM.md` in the account's bot folder. The row's key, `mail:<task>`, `draft:<draft>` or `passed-on:<uidvalidity>:<uid>`, stops a repeat. The file is never read to decide anything, since it holds text a sender chose, and it is opened through `sandbox.confined`, since the account's own tasks can write there. A mail with no Message-ID has no thread room. Its turn is logged too, and the note says that no reply could be sent. A run stopped with `!stop` is not logged.
 
 ## Sending
 

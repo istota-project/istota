@@ -1124,7 +1124,8 @@ def _write_draft_notices(config, task) -> None:
 
 def _tell_mail_failed(conn, config, task, result: str):
     """`private_replies.tell_mail_failed` for an attempt that nothing will run
-    again, on the transaction that failed the task. Never raises."""
+    again, on the transaction that failed the task, for `_send_mail_notes` after
+    it. Never raises."""
     from istota.rooms import private_replies
 
     try:
@@ -1134,6 +1135,14 @@ def _tell_mail_failed(conn, config, task, result: str):
         logger.warning("Task %d: could not write that its mail was not answered (%s)",
                        task.id, type(exc).__name__)
         return None
+
+
+def _send_mail_notes(config, told) -> None:
+    """Send what `tell_mail_failed` wrote, once its transaction has closed."""
+    from istota.rooms import private_replies
+
+    for delivery, body in told:
+        run_coro(private_replies.send_private(config, delivery, body=body))
 
 
 def report_interrupted_mail(config: Config) -> int:
@@ -1146,7 +1155,6 @@ def report_interrupted_mail(config: Config) -> int:
     today from reporting the past.
     """
     from istota.notifications.keepers import kept_accounts
-    from istota.notifications.store import deliver_pending
     from istota.rooms import private_replies
 
     told = []
@@ -1164,7 +1172,8 @@ def report_interrupted_mail(config: Config) -> int:
                 if task is not None:
                     told.append(private_replies.tell_mail_failed(
                         conn, config, task, "The run was interrupted and will not be tried again."))
-    deliver_pending(config, told)
+    told = [note for note in told if note is not None]
+    _send_mail_notes(config, told)
     return len(told)
 
 
@@ -4967,6 +4976,7 @@ def _process_one_task(
     # through `send_notification`, which routes by purpose and can land on the
     # web surface, which opens a second connection to this database.
     notification_results: list[RaiseResult | None] = []
+    failed_mail_notes: list[tuple] = []
 
     # Guard: detect API errors masquerading as successful results
     # (Claude Code may exit 0 with API error text as output).
@@ -5977,7 +5987,7 @@ def _process_one_task(
                 # `finish_wake`, which owns what the user hears about it.
                 _mail_failed = _tell_mail_failed(conn, config, task, result)
                 if _mail_failed is not None:
-                    notification_results.append(_mail_failed)
+                    failed_mail_notes.append(_mail_failed)
                 elif task.source_type not in NO_DELIVERY_SOURCE_TYPES:
                     _post_policy_refusal_alert(config, task, result)
                 if task.scheduled_job_id:
@@ -6104,7 +6114,9 @@ def _process_one_task(
                         failure_alert_title, _failed_detail,
                     )
                 if not email_from_the_user:
-                    notification_results.append(_tell_mail_failed(conn, config, task, result))
+                    _mail_failed = _tell_mail_failed(conn, config, task, result)
+                    if _mail_failed is not None:
+                        failed_mail_notes.append(_mail_failed)
                 # NOTE: We intentionally do NOT email errors to users.
                 # Failed tasks routed to email/ntfy only log the error.
                 # Receiving error emails is confusing; users can check Talk or retry.
@@ -6149,6 +6161,7 @@ def _process_one_task(
     # opens further connections of its own, and a buffer that outlives them is a
     # buffer somebody eventually forgets to flush.
     deliver_pending(config, notification_results)
+    _send_mail_notes(config, failed_mail_notes)
 
     if conversation_to_index is not None:
         try:

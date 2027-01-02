@@ -10,6 +10,10 @@ in the bell of the account, and so of the people it answers to
   until it is dismissed. It is pushed when it opens and not for each further mail.
 - **The daily list** (`write_digests`): what was passed on and what was filed.
 
+On an account nobody reads, each passed-on mail is also a note in its people's room
+with an alert of its own, like the note of a mail that had a run (`tell_passed_on`,
+#1651). `[scheduler] email_passed_on_hourly_limit` bounds those, counted in the row.
+
 Neither is the confirmation hold, which is cancelled after two hours and asks once
 for each mail. A sender and a subject are a stranger's words, so they are in the row
 and never in a push.
@@ -31,12 +35,13 @@ from typing import TYPE_CHECKING
 from zoneinfo import ZoneInfo
 
 from istota import db
-from istota.mail import correspondence, stranger_limits
+from istota.mail import account_log, correspondence, stranger_limits
 from istota.notifications.resolvers import _common, task_alert
 
 if TYPE_CHECKING:
     from istota.config import Config
     from istota.notifications.store import RaiseResult
+    from istota.rooms.private_replies import PrivateDelivery
 
 logger = logging.getLogger(__name__)
 
@@ -48,11 +53,16 @@ PASSED_ON_PUSH = (
     "in the web app."
 )
 OVER_LIMIT_BODY = (
-    "First mail from people who have not written before is over its {window} limit. New "
-    "first mail is answered again once there is room. What came before that is kept, and "
+    "First mail from people who have not written before is over its {window} limit."
+)
+OVER_LIMIT_NEXT = (
+    "New first mail is answered again once there is room. What came before that is kept, and "
     "answered only if you ask for it: the next daily list names it. Mail on threads that "
     "already exist goes on."
 )
+
+#: The push in place of one for each mail, once their notes are at the limit.
+MORE_TITLE = "More mail was passed on to you"
 
 #: The mailbox no longer had a mail somebody asked to have answered.
 GONE = "gone"
@@ -133,8 +143,6 @@ def unanswered(
 ) -> tuple[list[FiledMail], int]:
     """The account's unanswered mail that can still be answered, newest first, and
     how many there are in all: a mail bomb is counted and not read."""
-    from istota.mail.support import flatten_prompt_header
-
     where = (
         f"FROM processed_emails WHERE user_id = ? AND {_OPEN} AND id >= ? "
         "AND processed_at > datetime('now', ?) AND (? IS NULL OR routing_method = ?) "
@@ -150,13 +158,20 @@ def unanswered(
     return [
         FiledMail(
             number=row["id"], account_id=account_id,
-            sender=_common.shortened(flatten_prompt_header(row["sender_email"]), _SENDER_CHARS),
-            subject=_common.shortened(flatten_prompt_header(row["subject"]), _SUBJECT_CHARS),
+            sender=_line(row["sender_email"], _SENDER_CHARS),
+            subject=_line(row["subject"], _SUBJECT_CHARS),
             route=row["routing_method"] or "", reason=row["no_run_reason"],
             received_at=row["processed_at"],
         )
         for row in rows
     ], total
+
+
+def _line(text: str | None, limit: int) -> str:
+    """A sender or a subject on one line of bounded length."""
+    from istota.mail.support import flatten_prompt_header
+
+    return _common.shortened(flatten_prompt_header(text), limit)
 
 
 def reason_text(mail: FiledMail) -> str:
@@ -176,12 +191,16 @@ def _lines(mails: list[FiledMail], total: int) -> str:
     return "\n".join(lines)
 
 
+def _bot(config: Config) -> str:
+    return " ".join(str(config.bot_name).split())
+
+
 def _how_to_answer(config: Config) -> str:
     """What to say to have one answered, and for how long that works."""
-    bot = _common.md_literal(" ".join(str(config.bot_name).split()))
     until = (f" That works until a mail is deleted from the mailbox, {_days_kept(config)} days "
              "after it came." if _days_kept(config) > 0 else "")
-    return f"To have one answered, tell {bot} its number, for example “answer mail 123”.{until}"
+    return (f"To have one answered, tell {_common.md_literal(_bot(config))} its number, for example "
+            f"“answer mail 123”.{until}")
 
 
 def _row(conn: sqlite3.Connection, account_id: str, key: str) -> tuple[str, dict] | None:
@@ -202,12 +221,15 @@ def _params(stored: str | None) -> dict:
 
 def note_passed_on(
     conn: sqlite3.Connection, config: Config, account_id: str, *, number: int | None = None,
+    told: dict | None = None,
 ) -> RaiseResult | None:
     """Put the account's passed-on mail in its one row, in the caller's transaction.
 
     ``number`` is a mail that was just passed on. Without one the open row is only
     brought up to date, and closed when every mail in it was dealt with. A row
-    opened again after it was dismissed lists the mail since then.
+    opened again after it was dismissed lists the mail since then. ``told`` is what
+    `tell_passed_on` counts, which the row keeps through every write. With it the row
+    owes no push.
     """
     from istota.notifications.store import STATE_OPEN, resolve_notification
 
@@ -226,12 +248,75 @@ def note_passed_on(
     return _common.pushing_only(task_alert.write(
         conn, account_id, dedup_key=PASSED_ON_KEY, title="Mail was passed on to you",
         body=f"{total} not answered.\n\n{_lines(mails, total)}\n\n{_how_to_answer(config)}",
-        params={"alert_type": "mail_passed_on", "first_id": first},
+        params={"alert_type": "mail_passed_on", "first_id": first,
+                **(told if told is not None else _told(stored))},
+        push=told is None,
     ), PASSED_ON_PUSH)
 
 
+def _told(stored: tuple[str, dict] | None) -> dict:
+    """What the row counts of the notes written: when each was, and when one last
+    said that more were waiting."""
+    params = stored[1] if stored is not None else {}
+    return {key: params[key] for key in ("notes_at", "more_at") if key in params}
+
+
+def _within(at: object, window: int, now: float) -> bool:
+    return isinstance(at, (int, float)) and 0 <= now - at < window
+
+
+def tell_passed_on(
+    conn: sqlite3.Connection, config: Config, account_id: str, *, number: int, mail_key: str,
+    sender: str, subject: str, text: str, reason: str,
+) -> tuple[PrivateDelivery, str] | None:
+    """`note_passed_on` for an account nobody reads: the note for its people, the
+    alert and the log entry as well. For `private_replies.send_private`.
+
+    ``mail_key`` is the mail's UIDVALIDITY and UID. ``number`` is only what people
+    call it: the ledger gives it out again once it is empty.
+    """
+    from istota.notifications import keepers
+    from istota.rooms import private_replies
+
+    why = _REASONS[reason]
+    stored = _row(conn, account_id, PASSED_ON_KEY)
+    if account_log.has_passed_on(conn, account_id, mail_key):
+        # The same mail read again, after the ledger lost it.
+        note_passed_on(conn, config, account_id, number=number, told=_told(stored))
+        return None
+    account_log.queue_passed_on(
+        conn, config, account_id, mail_key=mail_key, sender=sender, subject=subject, why=why)
+    reference = f"{private_replies.NOTE_PREFIX}mail:{mail_key}"
+    now = time.time()
+    told = _told(stored)
+    limit = config.scheduler.email_passed_on_hourly_limit
+    written = [at for at in told.get("notes_at") or () if _within(at, stranger_limits.HOUR, now)]
+    title = None
+    if limit <= 0 or len(written) < limit:
+        told["notes_at"] = [*written, int(now)] if limit > 0 else []
+        delivery, body = private_replies.post_unanswered(
+            conn, config, account_id, reference=reference, sender=_line(sender, _SENDER_CHARS),
+            subject=_line(subject, _SUBJECT_CHARS), why=why, text=text,
+            next_step=lambda shown: f"To have it answered, tell {shown(_bot(config))} “answer mail {number}”.")
+    elif not _within(told.get("more_at"), stranger_limits.HOUR, now):
+        told["more_at"] = int(now)
+        title = MORE_TITLE
+        delivery, body = private_replies.post_to_keepers(
+            conn, config, account_id, reference=f"{reference}:more",
+            write=lambda shown: (
+                f"**More mail to {shown(keepers.account_label(config, account_id))} was not answered.**\n\n"
+                f"There is a limit of {limit} of these notes in an hour. The rest are in your "
+                f"notifications and in the daily list, or ask {shown(_bot(config))} which mail was not "
+                "answered."))
+    else:
+        note_passed_on(conn, config, account_id, number=number, told=told)
+        return None
+    result = note_passed_on(conn, config, account_id, number=number, told=told)
+    return private_replies.with_alert(conn, delivery, result, title=title), body
+
+
 def note_over_limit(
-    conn: sqlite3.Connection, account_id: str, reason: str,
+    conn: sqlite3.Connection, account_id: str, reason: str, *, push: bool = True,
 ) -> RaiseResult | None:
     """Tell the account once per window that first mail is over its limit. The row
     itself says when it was written, so a restart does not tell it again."""
@@ -243,9 +328,29 @@ def note_over_limit(
         return None
     return task_alert.write(
         conn, account_id, dedup_key=key, title="First mail is over its limit",
-        body=OVER_LIMIT_BODY.format(window=reason),
-        params={"alert_type": "throttle", "at": int(time.time())},
+        body=f"{OVER_LIMIT_BODY.format(window=reason)} {OVER_LIMIT_NEXT}",
+        params={"alert_type": "throttle", "at": int(time.time())}, push=push,
     )
+
+
+def tell_over_limit(
+    conn: sqlite3.Connection, config: Config, account_id: str, *, reason: str, mail_key: str,
+) -> tuple[PrivateDelivery, str] | None:
+    """`note_over_limit` for an account nobody reads, in its people's room as well."""
+    from istota.notifications import keepers
+    from istota.rooms import private_replies
+
+    result = note_over_limit(conn, account_id, reason, push=False)
+    if result is None:
+        return None
+    _, total = unanswered(conn, config, account_id, route=stranger_limits.THROTTLED, limit=1)
+    delivery, body = private_replies.post_to_keepers(
+        conn, config, account_id, reference=f"{private_replies.NOTE_PREFIX}mail:{mail_key}:over-limit",
+        write=lambda shown: (
+            f"**Not answered:** first mail to {shown(keepers.account_label(config, account_id))} from "
+            f"people who have not written before is over its {reason} limit.\n\n{OVER_LIMIT_NEXT}\n\n"
+            f"Mail over a limit with no answer so far: {total}."))
+    return private_replies.with_alert(conn, delivery, result), body
 
 
 def _zone(config: Config, account_id: str, conn: sqlite3.Connection) -> ZoneInfo:

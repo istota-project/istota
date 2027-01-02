@@ -21,7 +21,7 @@ from istota.transport import record_inbound
 from istota.transport.email import threads
 from tests.test_unmonitored_mail import (  # noqa: F401 - fixtures
     DESK, OTHER, PLUS, PUBLIC, VISITOR, _answer, _fresh_volume_state, _poll, _rows, _set, _task,
-    config, kept,
+    config, kept, run_turn,
 )
 
 WORDS = "Friday is fine, tell them to ring twice"
@@ -118,6 +118,16 @@ class TestPassingItOn:
         _set(kept, "user:bob")
         assert len(_answer(kept, queued, mailed="Friday is fine.")) == 0
         assert len(_rows(kept, "SELECT id FROM outbound_drafts WHERE task_id = ?", (queued,))) == 1
+
+    def test_a_mail_whose_run_failed_is_answered_from_its_note(self, kept, room):  # noqa: F811
+        (note,) = _poll(kept, sender=VISITOR, to=(PUBLIC, PLUS))
+        with db.get_db(kept.db_path) as conn:
+            conn.execute("UPDATE tasks SET max_attempts = 1")
+        run_turn(kept, note, "Something broke", success=False)
+        (body,) = _notes(kept, room)
+        assert "Say what to tell them, or sign in as Front desk" in body
+        queued = _pass_on(kept, _say(kept, room), note)["task_id"]
+        assert note_answers.keeper_answer(_task(kept, queued)).words == WORDS
 
     def test_a_mail_run_again_is_recorded_on_its_thread(self, kept, room):  # noqa: F811
         """The same copy without a keeper's words, as the bell makes it."""

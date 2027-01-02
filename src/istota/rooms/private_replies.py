@@ -768,9 +768,12 @@ def settled_park_for_reference(
         asked=(delivery_reference or "").rpartition(":")[2])
 
 
-#: An email note's reference, ``private-pass_on:<task id>:pass-on``.
+#: An email note's reference, ``private-pass_on:<task id>:pass-on``. The keepers of
+#: an account also get ``<task id>:failed`` for a run that failed, and
+#: ``mail:<uidvalidity>:<uid>`` for a mail that had none.
 NOTE_PREFIX = "private-pass_on:"
 _NOTE_SUFFIX = ":pass-on"
+_FAILED_SUFFIX = ":failed"
 
 
 def _reference_task_id(delivery_reference: str | None, prefixes, suffix: str | None = None):
@@ -808,14 +811,14 @@ def noted_task_for_reference(conn, delivery_reference: str | None, user_id: str)
 def is_note_of_another(conn, delivery_reference: str | None, user_id: str) -> bool:
     """Whether this row is a note about mail to an account that is not
     ``user_id``'s own, as a keeper of that account reads it."""
-    return (_reference_task_id(delivery_reference, (NOTE_PREFIX,), _NOTE_SUFFIX) is not None
+    return ((delivery_reference or "").startswith(NOTE_PREFIX)
             and noted_task_for_reference(conn, delivery_reference, user_id) is None)
 
 
 def note_account(conn, message_id: int, delivery_reference: str | None) -> str | None:
     """The account a keeper's note is about, or None for any other row. Read off
     the row, which outlives the task."""
-    if _reference_task_id(delivery_reference, (NOTE_PREFIX,), _NOTE_SUFFIX) is None:
+    if not (delivery_reference or "").startswith(NOTE_PREFIX):
         return None
     row = conn.execute("SELECT email_note FROM messages WHERE id = ?", (message_id,)).fetchone()
     try:
@@ -1437,17 +1440,19 @@ def _mail_row(conn, task) -> sqlite3.Row | None:
     ).fetchone()
 
 
-def _quoted_mail(row, task, cap: int) -> str:
-    """The new text of ``task``'s mail, cut to ``cap`` and quoted."""
+def _mail_text(row, task, cap: int) -> str:
+    """The new text of ``task``'s mail, cut to ``cap``."""
     from istota.transport.email.threads import new_text
 
     body = (row["body"] if row else None) or task.prompt or ""
     text = _mail_new_text(body)
     if text is None:
         text = new_text(body).strip()
-    if len(text) > cap:
-        text = text[:cap].rstrip() + "…"
-    return _quote(text) or ">"
+    return text if len(text) <= cap else text[:cap].rstrip() + "…"
+
+
+def _quoted_mail(row, task, cap: int) -> str:
+    return _quote(_mail_text(row, task, cap)) or ">"
 
 
 def _quote(text: str) -> str:
@@ -1554,23 +1559,102 @@ def keepers_note(conn, config, task, *, outcome: str, remark: str, mailed: str |
     return "\n\n".join(part for part in parts if part)
 
 
-def _keepers_room(conn, config, task, keeping: "Keeping") -> tuple[str, PrivateDestination | None]:
+def _keepers_room(
+    conn, config, account: str, about_token: str | None,
+) -> tuple[str, PrivateDestination | None]:
     """The room a note goes to besides the bell, and whose room that is."""
-    if keeping.kind == "group":
+    keeping = _keeping(conn, config, account)
+    if keeping is not None and keeping.kind == "group":
         room = keeping.room_token
-        return task.user_id, PrivateDestination(room, "web") if room else None
-    if not keeping.members:
-        return task.user_id, None
+        return account, PrivateDestination(room, "web") if room else None
+    if keeping is None or not keeping.members:
+        return account, None
     keeper = keeping.members[0]
     try:
-        return keeper, private_room_for(conn, config, keeper, task.conversation_token)
+        return keeper, private_room_for(conn, config, keeper, about_token or "")
     except sqlite3.Error as exc:
-        logger.warning("mail note for task %s: room lookup failed (%s); using the bell",
-                       task.id, type(exc).__name__)
+        logger.warning("mail note for %s: room lookup failed (%s); using the bell",
+                       account, type(exc).__name__)
         return keeper, None
 
 
-def _tell_keepers(conn, config, task, keeping: "Keeping", *, outcome: str, remark: str,
+def _no_note(account: str, reference: str) -> PrivateDelivery:
+    """A note for the keepers of ``account`` that is in no room."""
+    return PrivateDelivery(None, None, user_id=account, kind="pass_on",
+                           delivery_reference=reference, bell_user_id=account)
+
+
+def post_to_keepers(
+    conn, config, account: str, *, reference: str, write: Callable[[Callable[[str], str]], str],
+    about_token: str | None = None,
+) -> tuple[PrivateDelivery, str]:
+    """Write a note in the room of the people ``account`` answers to, where there is
+    one, in the caller's transaction. Its bell row is the caller's.
+
+    ``write`` gives the text, and passes each name and each word of a stranger through
+    the function it is called with. That escapes them, and leaves them alone in the
+    text that is returned for `send_private` to WhatsApp, which shows the escapes.
+    """
+    from istota.notifications.resolvers import _common
+
+    body = write(_common.md_literal)
+    delivery = _no_note(account, reference)
+    reader, dest = _keepers_room(conn, config, account, about_token)
+    if dest is None:
+        return replace(delivery, user_id=reader), body
+    message_id = db.add_message(conn, dest.room_token, role="system", body=body,
+                                origin_surface=dest.surface, delivery_reference=reference)
+    db.set_email_note(conn, message_id, {"account": account})
+    return (replace(delivery, dest=dest, message_id=message_id, user_id=reader),
+            write(str) if dest.whatsapp else body)
+
+
+def post_unanswered(
+    conn, config, account: str, *, reference: str, sender: str, subject: str, why: str,
+    next_step: Callable[[Callable[[str], str]], str], text: str, about_token: str | None = None,
+) -> tuple[PrivateDelivery, str]:
+    """`post_to_keepers` for a mail that got no answer.
+
+    Every word of the sender is escaped, since this is often mail whose sender
+    nobody proved: no link, no image and no formatting of theirs. The mail comes
+    last, so a surface that cuts a long message cuts that.
+    """
+    from istota.notifications.keepers import account_label
+    from istota.transport.email.threads import new_text
+
+    words = new_text(text or "").strip()
+    if len(words) > KEEPERS_QUOTE_CHARS:
+        words = words[:KEEPERS_QUOTE_CHARS].rstrip() + "…"
+
+    def write(shown: Callable[[str], str]) -> str:
+        return "\n\n".join(part for part in (
+            f"**Not answered:** {shown(sender) or 'Somebody'} wrote to "
+            f"{shown(account_label(config, account))}.",
+            f"**Subject:** {shown(subject) or 'none'}",
+            f"**Why:** {why if why.endswith(('.', '?', '!')) else f'{why}.'}",
+            next_step(shown),
+            _quote(shown(words)),
+        ) if part)
+
+    return post_to_keepers(
+        conn, config, account, reference=reference, about_token=about_token, write=write)
+
+
+def with_alert(
+    conn, delivery: PrivateDelivery, result: "RaiseResult | None", *, title: str | None = None,
+) -> PrivateDelivery:
+    """``delivery`` with its bell row ``result``, which was written with no push. The
+    row owes one unless the room pushes by itself, and then only if that fails."""
+    from istota.notifications.store import owe_push
+
+    if result is not None and title is not None:
+        result = replace(result, title=title)
+    if delivery.dest is None or not delivery.dest.pushes:
+        result = owe_push(conn, result)
+    return replace(delivery, notice=result)
+
+
+def _tell_keepers(conn, config, task, *, outcome: str, remark: str,
                   no_action: bool, mailed: str | None = None) -> tuple[PrivateDelivery, str]:
     """`deliver_email_note` for an account nobody reads.
 
@@ -1578,16 +1662,17 @@ def _tell_keepers(conn, config, task, keeping: "Keeping", *, outcome: str, remar
     one. The room's row does not link to the thread, which its readers are not
     in. A note already written, in whatever room, is this one: a retry writes
     and sends nothing. A reply sent as a keeper said asks nobody for anything,
-    so the room's copy is enough where there is one.
+    so the room's copy is enough where there is one. A mail sorted for a person is
+    never quiet, whatever the model made of it.
     """
+    from istota.mail.stranger_triage import sorted_for_person
     from istota.notifications.keepers import account_label
     from istota.notifications.resolvers import task_alert
 
     account = task.user_id
     body = keepers_note(conn, config, task, outcome=outcome, remark=remark, mailed=mailed)
     reference = f"{NOTE_PREFIX}{task.id}{_NOTE_SUFFIX}"
-    delivery = PrivateDelivery(None, None, user_id=account, kind="pass_on",
-                               delivery_reference=reference, bell_user_id=account)
+    delivery = _no_note(account, reference)
     if conn.execute(
         "SELECT 1 FROM messages WHERE delivery_reference = ? UNION ALL "
         "SELECT 1 FROM notifications WHERE user_id = ? AND source = ? AND dedup_key IN (?, ?)",
@@ -1595,45 +1680,56 @@ def _tell_keepers(conn, config, task, keeping: "Keeping", *, outcome: str, remar
          task_alert.mail_note_key(task.id), task_alert.mail_quiet_key(task.id)),
     ).fetchone():
         return delivery, body
-    quiet = no_action and outcome in ("none", "own_address")
-    reader, dest = (account, None) if quiet else _keepers_room(conn, config, task, keeping)
-    message_id = None
-    if dest is not None:
-        message_id = db.add_message(conn, dest.room_token, role="system", body=body,
-                                    origin_surface=dest.surface, delivery_reference=reference)
-        db.set_email_note(conn, message_id, {"account": account})
-        if task.keeper_answer and outcome == "sent":
-            return replace(delivery, dest=dest, message_id=message_id, user_id=reader), body
+    quiet = (no_action and outcome in ("none", "own_address")
+             and not sorted_for_person(conn, task))
+    if not quiet:
+        delivery, _ = post_to_keepers(conn, config, account, reference=reference, write=lambda _: body,
+                                      about_token=task.conversation_token)
+        if delivery.dest is not None and task.keeper_answer and outcome == "sent":
+            return delivery, body
     notice = task_alert.write_mail_note(
         conn, account, task_id=task.id, label=account_label(config, account), body=body,
-        quiet=quiet, push=not (dest is not None and dest.pushes),
+        quiet=quiet, push=not (delivery.dest is not None and delivery.dest.pushes),
     )
-    return replace(delivery, dest=dest, message_id=message_id, user_id=reader, notice=notice), body
+    return replace(delivery, notice=notice), body
 
 
-def tell_mail_failed(conn, config, task, reason: str) -> "RaiseResult | None":
+def tell_mail_failed(conn, config, task, reason: str) -> tuple[PrivateDelivery, str] | None:
     """Tell the keepers of the account ``task`` ran as that its mail got no answer.
 
     None for any other account: there the sender is waiting and not the user, who
     has the mail in their own inbox. ``reason`` is fixed text, never the raw
-    error. Written in the caller's transaction, for `deliver_pending`.
+    error. Written in the caller's transaction, for `send_private`.
     """
     from istota.mail import account_log
+    from istota.mail.note_answers import mail_task
     from istota.notifications.keepers import account_label
     from istota.notifications.resolvers import task_alert
+    from istota.rooms.scopes import is_email_thread_room
 
     if task.source_type != "email" or _keeping(conn, config, task.user_id) is None:
         return None
     account_log.queue_turn(conn, config, task, outcome="run_failed")
     sender, subject = mail_parties(conn, task)
     label = account_label(config, task.user_id)
-    return task_alert.write_mail_failed(
+    mail = mail_task(conn, task)
+    # A note on a thread can be answered in words (`mail.note_answers`).
+    first = ("Say what to tell them" if is_email_thread_room(conn, task.conversation_token)
+             else "Write to the sender yourself")
+    delivery, said = post_unanswered(
+        conn, config, task.user_id, reference=f"{NOTE_PREFIX}{task.id}{_FAILED_SUFFIX}",
+        about_token=task.conversation_token, sender=_one_line(sender), subject=_one_line(subject),
+        why=f"the run failed. {reason}", text=_mail_text(_mail_row(conn, mail), mail, KEEPERS_QUOTE_CHARS),
+        next_step=lambda shown: f"{first}, or sign in as {shown(label)} to try again.")
+    notice = task_alert.write_mail_failed(
         conn, task.user_id, task_id=task.id, label=label,
+        push=not (delivery.dest is not None and delivery.dest.pushes),
         body="\n\n".join((
             f"From: {_one_line(sender) or 'unknown sender'}\nSubject: {_one_line(subject) or 'none'}",
             reason, f"Write to the sender yourself, or sign in as {label} to try again.",
         )),
     )
+    return replace(delivery, notice=notice), said
 
 
 def deliver_email_note(conn, config, task, *, outcome: str, remark: str,
@@ -1647,9 +1743,8 @@ def deliver_email_note(conn, config, task, *, outcome: str, remark: str,
     ``no_action`` says the model found nothing for them to do. ``mailed`` is the
     reply's text, which only the note after a keeper's answer shows.
     """
-    keeping = _keeping(conn, config, task.user_id)
-    if keeping is not None:
-        return _tell_keepers(conn, config, task, keeping, outcome=outcome, remark=remark,
+    if _keeping(conn, config, task.user_id) is not None:
+        return _tell_keepers(conn, config, task, outcome=outcome, remark=remark,
                              no_action=no_action, mailed=mailed)
     body, parts = email_note(conn, task, outcome=outcome, remark=remark)
     delivery = deliver_private(
