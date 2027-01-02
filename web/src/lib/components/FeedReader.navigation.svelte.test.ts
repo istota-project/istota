@@ -6,6 +6,7 @@ import type { FeedEntry } from '$lib/api';
 import { clearNotices, currentNotice } from '@minot/ui/stores/notices';
 import Fixture from './FeedReaderNavigationFixture.svelte';
 import FeedReader from './FeedReader.svelte';
+import { readingPreferencesRead } from '$lib/reading/preferences.svelte';
 const api = vi.hoisted(() => ({}) as ApiDouble);
 vi.mock('$lib/api', () => api);
 await fillApiDouble(api);
@@ -202,4 +203,24 @@ it('leaves out a title the caption already says', async () => {
   await open();
   expect(within(reader()).queryByRole('heading', { level: 1 })).toBeNull();
   expect(within(reader()).getByText(/Internet Archive/)).toBeTruthy();
+});
+
+it('widens the dialog for the column widths that the usual one cannot hold', async () => {
+  const defaults = { font: 'system', size_percent: 100, spacing: 'normal' } as const;
+  const choose = (width: 'narrow' | 'normal' | 'wide' | 'full') =>
+    readingPreferencesRead()({ username: 'alice', reading: { ...defaults, width } });
+  const dialogWidth = () => reader().style.getPropertyValue('--modal-width');
+  choose('normal');
+  render(Fixture, { entries: [entry(1)] });
+  await open();
+  const usual = dialogWidth();
+  expect(usual).not.toBe('');
+  choose('narrow');
+  await waitFor(() => expect(dialogWidth()).toBe(usual));
+  choose('wide');
+  await waitFor(() => expect(dialogWidth()).toContain('56rem'));
+  choose('full');
+  await waitFor(() => expect(dialogWidth()).toBe('100vw'));
+  choose('normal');
+  await waitFor(() => expect(dialogWidth()).toBe(usual));
 });

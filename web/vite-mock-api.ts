@@ -501,6 +501,11 @@ const BIOMARKER_REFS: Array<{
 
 const user = {
   username: 'carol',
+  // What `PUT /settings/reading` changed is kept until the server stops.
+  reading: { font: 'system', size_percent: 100, spacing: 'normal', width: 'normal' } as Record<
+    string,
+    string | number
+  >,
   display_name: 'Carol',
   show_nav_unread_badges: true,
   bot_name: 'Istota',
@@ -5450,6 +5455,26 @@ function mockNoteStem(content: string): string {
     .trim();
   if (/[\p{L}\p{N}]/u.test(stem)) return stem;
   return new Date().toISOString().slice(0, 16).replace('T', ' ').replace(':', '.');
+}
+
+const MOCK_READING_CHOICES: Record<string, (string | number)[]> = {
+  font: ['system', 'serif', 'monospace'],
+  size_percent: [90, 100, 110, 120, 135, 150],
+  spacing: ['tight', 'normal', 'loose'],
+  width: ['narrow', 'normal', 'wide', 'full'],
+};
+
+function mockReadingRoutes(url: string, method: string, body: unknown) {
+  if (url !== '/istota/api/settings/reading') return undefined;
+  if (method !== 'PUT') return user.reading;
+  const changes = Object.entries((body ?? {}) as Record<string, string | number>);
+  for (const [field, value] of changes) {
+    if (!MOCK_READING_CHOICES[field]?.includes(value)) {
+      return { __status: 400, error: 'invalid_field', detail: `${field} is not valid`, field };
+    }
+  }
+  Object.assign(user.reading, Object.fromEntries(changes));
+  return user.reading;
 }
 
 const quickNotesHandler: MockHandler = ({ url, method, body }) => {
@@ -16579,6 +16604,7 @@ const handlers: MockHandler[] = [
   ({ url, method, body }) => mockAliasRoutes(url, method, body),
   ({ url, method, body }) => mockForgeAccountRoutes(url, method, body),
   ({ url }) => (url === '/istota/api/me' ? user : undefined),
+  ({ url, method, body }) => mockReadingRoutes(url, method, body),
   // The mock has no session to end: both answer, and the sign-in page opens.
   ({ url, method }) =>
     method === 'POST' && ['/istota/logout', '/istota/api/account/sign-out-everywhere'].includes(url)

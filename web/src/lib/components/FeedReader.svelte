@@ -7,6 +7,7 @@
   import type { FeedEntry } from '$lib/api';
   import { updateEntryStarred } from '$lib/api';
   import { fileKind, inlineMedia, linkUrl, playerUrl, providerLabel } from '$lib/feeds/embed';
+  import { reading } from '$lib/reading/preferences.svelte';
   import { bodyText, isPicturePost, postTitle, titleRepeatsBody } from '$lib/feeds/title';
   import { isEditableTarget } from '@minot/ui/ui/editableTarget';
   import { notifyError } from '@minot/ui/stores/notices';
@@ -41,6 +42,13 @@
   let current = $state<number | null>(null);
   const pageLoads = latest();
   let loadingMore = $state(false);
+
+  // A wider column needs a wider dialog, which stays within the window.
+  const dialogWidths: Partial<Record<string, string>> = {
+    wide: 'max(960px, 56rem)',
+    full: '100vw',
+  };
+  const dialogWidth = $derived(dialogWidths[reading.current.width]);
 
   $effect(() => {
     current = index;
@@ -266,6 +274,7 @@
   <Modal
     open={true}
     variant="viewer"
+    width={dialogWidth}
     title={entry.feed.title || 'Feed entry'}
     bodyKey={entry.id}
     onOpenAutoFocus={focusPost}
