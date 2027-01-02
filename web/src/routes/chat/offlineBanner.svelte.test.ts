@@ -220,6 +220,9 @@ describe('the offline notice', () => {
   });
 
   it('puts nothing in the composer dock, which is where it used to live', async () => {
+    const session = getChatSession() as unknown as Record<string, { set: (v: unknown) => void }>;
+    session.rooms.set([{ id: 1, token: 't1', name: 'Room 1', origin: 'web' }]);
+    session.activeRoomId.set(1);
     renderPage();
     settle(false);
     await waitFor(() => expect(bandText()).toMatch(OFFLINE_TEXT));
@@ -341,9 +344,9 @@ describe('an empty transcript with nothing cached', () => {
 
   function setEmptyRoom(offline: boolean) {
     const session = getChatSession() as unknown as Record<string, { set: (v: unknown) => void }>;
-    session.rooms.set([]);
+    session.rooms.set([{ id: 1, token: 't1', name: 'Room 1', origin: 'web' }]);
     session.queuedCounts.set({});
-    session.activeRoomId.set(null);
+    session.activeRoomId.set(1);
     session.messages.set([]);
     session.view.set('room');
     session.offlineTranscript.set(offline);
@@ -353,13 +356,13 @@ describe('an empty transcript with nothing cached', () => {
     setEmptyRoom(true);
     renderPage();
     await waitFor(() => expect(screen.getByText(NOTHING_SAVED)).toBeInTheDocument());
-    expect(screen.queryByText(/Ask Istota anything/)).toBeNull();
+    expect(screen.queryByText(/Ask anything in/)).toBeNull();
   });
 
   it('keeps the ordinary invitation for a room that is simply empty', async () => {
     setEmptyRoom(false);
     renderPage();
-    await waitFor(() => expect(screen.getByText(/Ask Istota anything/)).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText(/Ask anything in #Room 1/)).toBeInTheDocument());
     expect(screen.queryByText(NOTHING_SAVED)).toBeNull();
   });
 

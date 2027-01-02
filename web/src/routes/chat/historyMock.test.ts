@@ -47,3 +47,22 @@ it('sends the stream cursors with the first page of a room only', async () => {
   );
   expect(older.body).not.toHaveProperty('event_cursor');
 });
+
+it('lists an archived web room and an archived Talk room, and archives both ways', async () => {
+  const request = mockServer();
+  const list = async () => (await request('GET', '/chat/rooms')).body.rooms as any[];
+  const archived = (await list()).filter((r) => r.archived);
+  expect(archived.map((r) => r.origin ?? 'web').sort()).toEqual(['talk', 'web']);
+  for (const room of archived) {
+    expect(Date.parse(room.archived_at)).not.toBeNaN();
+    expect(room.unread_count).toBe(0);
+  }
+
+  const { id } = archived[0];
+  const back = (await request('PATCH', `/chat/rooms/${id}`, { archived: false })).body;
+  expect(back).toMatchObject({ archived: false, archived_at: null });
+  const again = (await request('PATCH', `/chat/rooms/${id}`, { archived: true })).body;
+  expect(again.archived).toBe(true);
+  expect((await list()).find((r) => r.id === id).archived_at).toBe(again.archived_at);
+  expect(Date.parse(again.archived_at)).not.toBeNaN();
+});
