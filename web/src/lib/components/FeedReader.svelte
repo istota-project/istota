@@ -6,7 +6,8 @@
   import type { FeedEntry } from '$lib/api';
   import { updateEntryStarred } from '$lib/api';
   import { fileKind, inlineMedia, linkUrl, playerUrl, providerLabel } from '$lib/feeds/embed';
-  import { externalLinks } from '$lib/feeds/prose';
+  import { withFootnotes } from '$lib/feeds/footnotes';
+  import { postLinks } from '$lib/feeds/prose';
   import { bodyText, isPicturePost, postTitle, titleRepeatsBody } from '$lib/feeds/title';
   import '$lib/styles/feedProse.css';
   import { isEditableTarget } from '@minot/ui/ui/editableTarget';
@@ -267,6 +268,7 @@
   <Modal
     open={true}
     variant="viewer"
+    width="calc(40rem + 2 * 40px + 2px)"
     title={entry.feed.title || 'Feed entry'}
     bodyKey={entry.id}
     onOpenAutoFocus={focusPost}
@@ -394,8 +396,8 @@
           {/if}
 
           {#if entry.content}
-            <div class="reader-content prose feed-prose" use:articleMedia use:externalLinks>
-              {@html entry.content}
+            <div class="reader-content prose feed-prose" use:articleMedia use:postLinks>
+              {@html withFootnotes(entry.content, entry.id)}
             </div>
           {/if}
         </article>
@@ -405,6 +407,10 @@
 {/if}
 
 <style>
+  /* Not inline, where the line's descent puts the star above its neighbours. */
+  .reader-star {
+    display: flex;
+  }
   .reader-star.starred :global(button) {
     color: var(--accent-amber);
   }
@@ -417,6 +423,15 @@
 
   .reader {
     outline: none;
+  }
+
+  /* 40px beside the text at every width above the viewer's phone step, the body's
+     own padding included; the column narrows, not the margin. The panel's
+     `width` above is the column, both margins and the border. */
+  @media (min-width: 641px) {
+    .reader {
+      padding-inline: calc(40px - var(--space-3));
+    }
   }
 
   /* One column, the width of the list view's, pictures included. */

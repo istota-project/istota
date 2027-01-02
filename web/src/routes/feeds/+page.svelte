@@ -960,8 +960,8 @@
 
     /* Body copy arrives as {@html}, so media inside it is only reachable from
 		   CSS — without this an images-off view is still full of pictures.
-		   Captions survive; an emptied figure loses its margin so it leaves no gap
-		   behind. Video goes with them: the chip already hides the embed hero
+		   Captions survive, with their margin; an emptied figure loses its own so
+		   it leaves no gap behind. Video goes with them: the chip already hides the embed hero
 		   (.card-video carries .card-image), so leaving an inline clip drawn
 		   would make the toggle mean "some of the media". */
     .feed-grid.hide-images :global(.excerpt img),
@@ -970,7 +970,7 @@
       display: none;
     }
 
-    .feed-grid.hide-images :global(.excerpt figure) {
+    .feed-grid.hide-images :global(.excerpt figure:not(:has(figcaption:not(:empty)))) {
       margin: 0;
     }
 
