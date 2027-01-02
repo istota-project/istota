@@ -1,7 +1,8 @@
 """Sources: one polled row that makes any number of feeds.
 
-A source (``feed_sources``) is a Gmail label, or an address of Istota's that the
-user gives out (``provider = 'alias'``). Each mail feed under it is a row in
+A source (``feed_sources``) is a Gmail label, an address of Istota's that the
+user gives out (``provider = 'alias'``) or a folder of a mail account the user
+connected (``'imap'``). Each mail feed under it is a row in
 ``mail_feeds``, which maps an identity read from a message to an ordinary
 ``feeds`` row, or to "removed". The identity is the message's sender or mailing
 list, or the same for all mail when the source makes one feed (``group_by =
@@ -28,6 +29,7 @@ from istota.feeds.models import (
     GMAIL_FEED_SCHEME,
     GMAIL_SOURCE_SCHEME,
     GROUP_BY_SENDER,
+    IMAP_SOURCE_SCHEME,
     MAX_SOURCE_POLL_INTERVAL_MINUTES,
     MIN_SOURCE_POLL_INTERVAL_MINUTES,
     MAIL_FEED_SCHEME,
@@ -38,8 +40,10 @@ from istota.feeds.models import (
     SourceRecord,
     default_poll_interval_for,
     detect_source_type,
+    imap_label_id,
     parse_alias_source,
     parse_gmail_source,
+    parse_imap_source,
 )
 from istota.feeds.retention import plan_admission, resolve_max_entries_per_feed
 
@@ -70,15 +74,16 @@ def add_source(
     skip_transactional: bool = True,
     label_id: str | None = None,
 ) -> SourceRecord:
-    """Store ``gmail:<label>`` or ``alias:<name>``, due now.
+    """Store ``gmail:<label>``, ``alias:<name>`` or ``imap:<account id>/<folder>``,
+    due now.
 
     For a label, ``label_id`` is for a caller that has asked Gmail. Without one
     the first poll resolves the name. For an address it is the token that joins
-    the two, and there is no source without one.
+    the two, and there is no source without one. For a folder it is
+    :func:`imap_label_id`'s, from a caller that knows the account is the user's.
 
-    Raises ``ValueError`` with text for the user: :func:`parse_gmail_source`'s
-    or :func:`parse_alias_source`'s for the name, :class:`SourceError` for a
-    source already there or an interval out of range.
+    Raises ``ValueError`` with text for the user: the parser's for the name,
+    :class:`SourceError` for a source already there or an interval out of range.
     """
     settings = (
         category_id, group_by, int(skip_auth), int(skip_transactional), poll_interval_minutes,
@@ -95,6 +100,19 @@ def add_source(
         )
         if row is None:
             raise SourceError("This address already has a source.")
+        return _row_to_source(row)
+    if detect_source_type(url) == "imap":
+        account_id, folder = parse_imap_source(url)
+        _check_interval(poll_interval_minutes)
+        _check_group_by(group_by)
+        wanted = imap_label_id(account_id, folder)
+        if label_id != wanted:
+            raise SourceError("A folder of a mail account cannot be added by its name alone.")
+        row = _insert_source(
+            conn, f"{IMAP_SOURCE_SCHEME}{account_id}/{folder}", "imap", wanted, folder, *settings,
+        )
+        if row is None:
+            raise SourceError("This folder is already added.")
         return _row_to_source(row)
 
     label = parse_gmail_source(url)
@@ -175,12 +193,21 @@ def find_alias_source(conn: sqlite3.Connection, token: str) -> SourceRecord | No
     return _row_to_source(row) if row else None
 
 
+def _find_folder_source(conn: sqlite3.Connection, label_id: str) -> SourceRecord | None:
+    row = conn.execute(
+        "SELECT * FROM feed_sources WHERE provider = 'imap' AND label_id = ?", (label_id,),
+    ).fetchone()
+    return _row_to_source(row) if row else None
+
+
 def find_source(conn: sqlite3.Connection, url: str) -> SourceRecord | None:
     """The source a URL names. ``gmail:<label>`` is found as it was added, or as
     Gmail calls the label since. ``None`` also for a URL that names nothing."""
     try:
         if detect_source_type(url) == "alias":
             return _find_alias_source(conn, parse_alias_source(url))
+        if detect_source_type(url) == "imap":
+            return _find_folder_source(conn, imap_label_id(*parse_imap_source(url)))
         label = parse_gmail_source(url)
     except ValueError:
         return None
@@ -254,6 +281,8 @@ def _checked_rename(
     conn: sqlite3.Connection, source: SourceRecord, name: str,
 ) -> tuple[str, str]:
     """The URL and the name an address takes."""
+    if source.provider == "imap":
+        raise SourceError("A folder has the name it has in the mail account.")
     if source.provider != "alias":
         raise SourceError("A Gmail label is renamed in Gmail.")
     try:
@@ -365,14 +394,17 @@ def set_mailbox(conn: sqlite3.Connection, source_id: int, mailbox: str) -> None:
 
     A label id, a history id and the queued message ids all belong to one
     mailbox. ``last_read_at`` stays: it bounds how far back the new start looks.
+    For a folder it goes, since nothing of the new account was read, and the
+    ``label_id`` stays, since it names Istota's account and not the server's.
     """
     source = _require_source(conn, source_id)
     if source.mailbox and source.mailbox.casefold() != mailbox.casefold():
+        emptied = "last_read_at" if source.provider == "imap" else "label_id"
         conn.execute(
-            "UPDATE feed_sources SET label_id = NULL, history_id = NULL WHERE id = ?",
+            f"UPDATE feed_sources SET {emptied} = NULL, history_id = NULL WHERE id = ?",
             (source_id,),
         )
-        conn.execute("DELETE FROM feed_source_queue WHERE source_id = ?", (source_id,))
+        clear_queue(conn, source_id)
     conn.execute("UPDATE feed_sources SET mailbox = ? WHERE id = ?", (mailbox, source_id))
 
 
@@ -492,6 +524,19 @@ def _queue(
         """,
         (source_id, message_id, feeds_db._utc_iso(now), payload, source_id, guid),
     ).rowcount
+
+
+def clear_queue(conn: sqlite3.Connection, source_id: int) -> None:
+    conn.execute("DELETE FROM feed_source_queue WHERE source_id = ?", (source_id,))
+
+
+def is_stored(conn: sqlite3.Connection, source_id: int, guid: str) -> bool:
+    """Whether any of the source's feeds has the message."""
+    return conn.execute(
+        "SELECT 1 FROM feeds f JOIN feed_entries e ON e.feed_id = f.id "
+        "WHERE f.source_id = ? AND e.guid = ?",
+        (source_id, guid),
+    ).fetchone() is not None
 
 
 def count_queued(conn: sqlite3.Connection, source_id: int) -> int:

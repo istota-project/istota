@@ -24,10 +24,14 @@ MODULE_PREFIX = "_module.feeds."
 RUN_SCHEDULED_JOB = f"{MODULE_PREFIX}run_scheduled"
 RUN_SCHEDULED_ARGS = ("run-scheduled",)
 
-# How `scheduler._feeds_gmail_env` gives that job's process its Gmail token, or
-# why there is none. The process takes both out of its environment at start.
+# How `scheduler._feeds_mail_env` gives that job's process its Gmail token, or
+# why there is none, and what it signs in to mail accounts with
+# (`account_access.sign_ins`). The process takes them out of its environment at
+# start.
 GMAIL_TOKEN_VAR = "FEEDS_GMAIL_TOKEN"
 GMAIL_REFUSED_VAR = "FEEDS_GMAIL_REFUSED"
+MAIL_ACCOUNTS_VAR = "FEEDS_MAIL_ACCOUNTS"
+MAIL_VARS = (GMAIL_TOKEN_VAR, GMAIL_REFUSED_VAR, MAIL_ACCOUNTS_VAR)
 
 
 @dataclass(frozen=True)

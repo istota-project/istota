@@ -1,8 +1,9 @@
-"""The Gmail token a scheduled feeds poll reads labels with.
+"""What a scheduled feeds poll reads mail with: a Gmail token, and the sign-in
+of each mail account.
 
-The daemon mints it in ``scheduler._execute_skill_task`` and hands it to one
-child process. What is held here: who gets it, what it may do, what the child
-does with it, and, through the real process, that mail ends as entries.
+The daemon gets both in ``scheduler._execute_skill_task`` and hands them to one
+child process. What is held here: who gets them, what each may do, what the child
+does with them, and, through the real process, that mail ends as entries.
 """
 
 from __future__ import annotations
@@ -22,7 +23,10 @@ from istota.config import load_config
 from istota.feeds import db as feeds_db
 from istota.feeds import sources
 from istota.feeds.cli import cli
-from istota.feeds.models import FeedsContext, FetchResult, GmailAccess, SourcePollResult
+from istota.feeds.models import (
+    FeedsContext, FetchResult, GmailAccess, MailAccountAccess, SourcePollResult, imap_label_id,
+)
+from istota.mail import accounts
 from istota.scheduler import _execute_skill_task, _sync_feeds_module_jobs
 from istota.skills import feeds as feeds_skill
 from tests.support.fake_gmail import FakeGmail, newsletter
@@ -33,6 +37,8 @@ READ = "https://www.googleapis.com/auth/gmail.readonly"
 FULL = "https://www.googleapis.com/auth/gmail.modify"
 DRIVE = "https://www.googleapis.com/auth/drive.readonly"
 TOKEN_VAR, REFUSED_VAR = "FEEDS_GMAIL_TOKEN", "FEEDS_GMAIL_REFUSED"
+ACCOUNTS_VAR = "FEEDS_MAIL_ACCOUNTS"
+PASSWORD, SMTP_PASSWORD = "placeholder-imap-password", "placeholder-smtp-password"
 DEAD = {"error": "invalid_grant", "error_description": "Token has been revoked."}
 
 
@@ -63,6 +69,8 @@ class Install:
             f'temp_dir = "{root / "tmp"}"\n'
             '[google_workspace]\nenabled = true\nclient_id = "id"\nclient_secret = "placeholder"\n'
             f'scopes = ["{READ}", "{FULL}", "{DRIVE}"]\n'
+            '[mail_accounts]\nenabled = true\n'
+            '[private_hosts]\n"imap.example.com" = ["mail_accounts"]\n'
             '[users.alice]\n[users.bob]\n'
         )
         db.init_db(root / "istota.db")
@@ -103,6 +111,35 @@ class Install:
             conn.commit()
         return source.id
 
+    def add_account(self, user="alice", slug="work", *, password=PASSWORD):
+        with self.framework() as conn:
+            account, _ = accounts.ensure_account(
+                conn, user, slug=slug, imap_host="imap.example.com",
+                imap_username=f"{slug}@example.com", permission="read_send",
+                smtp_host="smtp.example.com", from_address=f"{slug}@example.com",
+                smtp_same_login=False, smtp_username="sender")
+            conn.commit()
+            if password:
+                accounts.set_password(conn, user, account.id, "imap", password)
+                accounts.set_password(conn, user, account.id, "smtp", SMTP_PASSWORD)
+                conn.commit()
+        return account.id
+
+    def add_folder(self, account_id, folder="Newsletters", user="alice", *, next_poll_at=None):
+        with self.feeds(user) as conn:
+            source = sources.add_source(
+                conn, f"imap:{account_id}/{folder}", label_id=imap_label_id(account_id, folder))
+            conn.execute("UPDATE feed_sources SET next_poll_at = ? WHERE id = ?",
+                         (next_poll_at, source.id))
+            conn.commit()
+        return source.id
+
+    def accounts(self, monkeypatch, **over):
+        """What the child would be given for mail accounts, None for nothing."""
+        self.run(monkeypatch, **over)
+        given = self.env.get(ACCOUNTS_VAR)
+        return None if given is None else json.loads(given)
+
     def grant(self, *scopes, user="alice"):
         with self.framework() as conn:
             db.upsert_google_token(
@@ -133,7 +170,7 @@ class Install:
 @pytest.fixture
 def install(tmp_path, monkeypatch):
     monkeypatch.setenv("ISTOTA_SECRET_KEY", "deadbeef" * 8)
-    for name in (TOKEN_VAR, REFUSED_VAR, "ISTOTA_CONFIG_PATH"):
+    for name in (TOKEN_VAR, REFUSED_VAR, ACCOUNTS_VAR, "ISTOTA_CONFIG_PATH"):
         monkeypatch.delenv(name, raising=False)
     return Install(tmp_path, monkeypatch)
 
@@ -336,8 +373,178 @@ def test_the_database_is_free_while_google_is_asked(ready, monkeypatch):
 
 
 # ---------------------------------------------------------------------------
+# Who gets the sign-in of a mail account
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def folder(install):
+    """A folder of alice's account, due. Google is not connected."""
+    install.account_id = install.add_account()
+    install.add_folder(install.account_id)
+    return install
+
+
+def test_the_module_job_with_a_folder_due_gets_the_accounts_sign_in(folder, monkeypatch):
+    other = folder.add_account(slug="home")
+    folder.add_folder(folder.account_id, "INBOX")
+    assert folder.accounts(monkeypatch) == {str(folder.account_id): {"imap": {
+        "host": "imap.example.com", "port": 993, "security": "tls",
+        "username": "work@example.com", "password": PASSWORD,
+    }}}
+    assert str(other) not in folder.env[ACCOUNTS_VAR]
+    # No way to send, in any variable.
+    assert not any(SMTP_PASSWORD in value for value in folder.env.values())
+    # Google is not asked for a user who has only a folder.
+    assert TOKEN_VAR not in folder.env and REFUSED_VAR not in folder.env
+
+
+def test_a_label_alone_gives_no_account(ready, monkeypatch):
+    ready.add_account()
+    assert ready.accounts(monkeypatch) is None and ready.env[TOKEN_VAR] == TOKEN
+
+
+@pytest.mark.parametrize("skill,args", [
+    ("kv", ["run-scheduled"]), ("email", ["run-scheduled"]), ("feeds", ["poll"]),
+    ("feeds", ["list"]), ("feeds", []), ("feeds", ["run-scheduled", "--limit", "5"]),
+])
+def test_no_other_skill_or_verb_gets_an_account(folder, monkeypatch, skill, args):
+    assert folder.accounts(monkeypatch, skill=skill, skill_args=json.dumps(args)) is None
+    assert not any(PASSWORD in value for value in folder.env.values())
+
+
+@pytest.mark.parametrize("job", [
+    pytest.param(lambda install: None, id="no job"),
+    pytest.param(_cron_job, id="a CRON.md job"),
+    pytest.param(lambda install: install.job("_module.feeds.prune"), id="the prune job"),
+    pytest.param(lambda install: install.job(user="bob"), id="another user's poll"),
+])
+def test_only_the_users_own_module_job_gets_an_account(folder, monkeypatch, job):
+    assert folder.accounts(monkeypatch, scheduled_job_id=job(folder)) is None
+
+
+def test_a_folder_that_is_not_due_gives_no_account(install, monkeypatch):
+    install.add_folder(install.add_account(), next_poll_at=_later(hours=1))
+    assert install.accounts(monkeypatch) is None
+
+
+def test_another_users_account_is_refused(install, monkeypatch):
+    """The user's own database says which account it wants, and is not believed."""
+    theirs = install.add_account("bob")
+    install.add_folder(theirs)
+    assert install.accounts(monkeypatch) == {str(theirs): {"refused": "account_not_found"}}
+    assert not any(PASSWORD in value for value in install.env.values())
+
+
+def test_each_reason_there_is_no_sign_in_is_named(folder, monkeypatch):
+    key = str(folder.account_id)
+    bare = folder.add_account(slug="home", password=None)
+    folder.add_folder(bare)
+    given = folder.accounts(monkeypatch)
+    assert given[str(bare)] == {"refused": "password_missing"} and "imap" in given[key]
+    with folder.framework() as conn:
+        accounts.update_account(conn, "alice", folder.account_id, enabled=False)
+        conn.commit()
+    assert folder.accounts(monkeypatch)[key] == {"refused": "account_not_found"}
+    folder.config.mail_accounts.enabled = False
+    assert folder.accounts(monkeypatch) == {
+        key: {"refused": "mail_accounts_disabled"}, str(bare): {"refused": "mail_accounts_disabled"}}
+
+
+def test_one_account_failing_stops_neither_the_others_nor_gmail(folder, monkeypatch, caplog):
+    caplog.set_level("DEBUG")
+    other = folder.add_account(slug="home")
+    folder.add_folder(other)
+    folder.add_source()
+    folder.grant(READ)
+    resolve = accounts.resolve_for_daemon
+
+    def fail(db_path, user_id, account_id, **kwargs):
+        if account_id == folder.account_id:
+            raise RuntimeError(f"{PASSWORD} work@example.com")
+        return resolve(db_path, user_id, account_id, **kwargs)
+
+    monkeypatch.setattr(accounts, "resolve_for_daemon", fail)
+    given = folder.accounts(monkeypatch)
+    assert given[str(folder.account_id)] == {"refused": "account_error"}
+    assert given[str(other)]["imap"]["username"] == "home@example.com"
+    assert folder.env[TOKEN_VAR] == TOKEN
+    assert "RuntimeError" in caplog.text
+    for private in (PASSWORD, "work@example.com", "imap.example.com"):
+        assert private not in caplog.text
+
+
+def test_gmail_failing_leaves_the_accounts(folder, monkeypatch):
+    folder.add_source()
+    monkeypatch.setattr("istota.feeds.gmail_access._mint", _raise)
+    assert str(folder.account_id) in folder.accounts(monkeypatch)
+    assert folder.env[REFUSED_VAR] == "token_error"
+
+
+def test_a_row_that_names_no_account_is_left_out(folder, monkeypatch):
+    with folder.feeds() as conn:
+        conn.execute("UPDATE feed_sources SET label_id = 'nonsense'")
+        conn.commit()
+    assert folder.accounts(monkeypatch) == {}
+
+
+def test_accounts_the_daemon_was_started_with_are_not_passed_on(install, monkeypatch):
+    monkeypatch.setenv(ACCOUNTS_VAR, "inherited")
+    install.config.security.passthrough_env_vars = [ACCOUNTS_VAR]
+    assert install.accounts(monkeypatch, skill_args='["list"]') is None
+    assert install.accounts(monkeypatch) is None
+
+
+@pytest.mark.parametrize("raised", [OSError(7, "Argument list too long"), None])
+def test_the_password_is_in_no_report_of_a_child_that_failed(folder, monkeypatch, caplog, raised):
+    caplog.set_level("DEBUG")
+
+    def capture(cmd, **kwargs):
+        assert PASSWORD in kwargs["env"][ACCOUNTS_VAR]
+        if raised:
+            raise raised
+        return SimpleNamespace(returncode=1, stdout="", stderr="")
+
+    monkeypatch.setattr("istota.scheduler._run_capture", capture)
+    monkeypatch.setattr("istota.scheduler.discover_calendars_for_task", lambda *a: [])
+    ran = _execute_skill_task(folder.task(), folder.config)
+    assert not ran.ok and PASSWORD not in repr(ran) + caplog.text
+
+
+# ---------------------------------------------------------------------------
 # What the child does with it
 # ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("value,given", [
+    ('{"3": {"imap": {"host": "h"}}, "4": {"refused": "password_missing"}}',
+     {3: MailAccountAccess(imap={"host": "h"}), 4: MailAccountAccess(refused="password_missing")}),
+    ("{}", {}),
+    ("not json", None),
+    ("[]", None),
+    ('{"x": {"imap": {}}, "5": "text", "6": {}}', {5: MailAccountAccess(refused="account_error"),
+                                                  6: MailAccountAccess(refused="account_error")}),
+])
+@pytest.mark.parametrize("argv", [["run-scheduled"], ["list"]])
+def test_the_accounts_are_gone_before_any_verb_runs(monkeypatch, capsys, argv, value, given):
+    monkeypatch.setenv(ACCOUNTS_VAR, value)
+    seen = []
+
+    def run(args, *, gmail=None, mail_accounts=None):
+        seen.append((ACCOUNTS_VAR in os.environ, mail_accounts))
+        return {"status": "ok"}
+
+    monkeypatch.setattr(feeds_skill, "_run", run)
+    feeds_skill.main(argv)
+    assert seen == [(False, given if argv == ["run-scheduled"] else None)]
+    capsys.readouterr()
+
+
+def test_the_accounts_are_gone_when_the_arguments_are_refused(monkeypatch, capsys):
+    monkeypatch.setenv(ACCOUNTS_VAR, "{}")
+    with pytest.raises(SystemExit):
+        feeds_skill.main(["no-such-verb"])
+    assert ACCOUNTS_VAR not in os.environ
 
 
 @pytest.mark.parametrize("argv,given", [
@@ -351,7 +558,7 @@ def test_the_variables_are_gone_before_any_verb_runs(monkeypatch, capsys, argv, 
     monkeypatch.setenv(REFUSED_VAR, "token_error")
     seen = []
 
-    def run(args, *, gmail=None):
+    def run(args, *, gmail=None, mail_accounts=None):
         seen.append((TOKEN_VAR in os.environ or REFUSED_VAR in os.environ, gmail))
         return {"status": "ok"}
 
@@ -473,6 +680,9 @@ def test_a_framework_database_that_cannot_be_opened_is_none(run, monkeypatch, tm
     ([SourcePollResult(1, reason="not_connected")], "ok", 0, 0),
     ([SourcePollResult(1, reason="access_not_granted")], "ok", 0, 0),
     ([SourcePollResult(1, reason="reconnect_needed")], "ok", 0, 0),
+    ([SourcePollResult(1, reason="password_missing")], "ok", 0, 0),
+    ([SourcePollResult(1, reason="auth_failed")], "ok", 0, 0),
+    ([SourcePollResult(1, reason="folder_not_found")], "partial_error", 1, 0),
     ([SourcePollResult(1), SourcePollResult(2, reason="label_not_found")], "partial_error", 1, 0),
     ([SourcePollResult(1, reason="token_error")], "partial_error", 1, 0),
     ([SourcePollResult(1, rate_limited=True)], "partial_error", 0, 1),
@@ -571,3 +781,54 @@ def test_a_refusal_ends_on_the_source(install, monkeypatch):
     assert source.last_error == "Google is not connected. Connect it in Settings."
     assert source.last_error_reason == "not_connected" and source.error_count == 0
     assert source.next_poll_at > datetime.now(timezone.utc).isoformat()
+
+
+_IMAP_CHILD = """\
+import runpy, sys
+from istota.mail import connect
+from tests.support.fake_gmail import newsletter
+from tests.support.fake_imap import FakeImap
+from datetime import datetime, timezone
+server = FakeImap("Newsletters", password={password!r})
+server.add(newsletter(subject="Low tide"), received=datetime.now(timezone.utc))
+def open_imap(config, *, check_public, private_hosts):
+    assert check_public and tuple(private_hosts) == ("imap.example.com",)
+    return server.open(config)
+connect.open_imap = open_imap
+module, sys.argv[1:] = sys.argv[1], sys.argv[2:]
+runpy.run_module(module, run_name="__main__", alter_sys=True)
+"""
+
+
+def test_mail_in_the_folder_ends_as_entries(folder, monkeypatch, tmp_path):
+    """The module job's own child, whose server is in its memory."""
+    monkeypatch.setattr("istota.scheduler.discover_calendars_for_task", lambda *a: [])
+    shim = tmp_path / "child.py"
+    shim.write_text(_IMAP_CHILD.format(password=PASSWORD))
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    monkeypatch.setattr(
+        "istota.lib.skill_module.skill_argv",
+        lambda module, args: [
+            sys.executable, "-P", "-c",
+            f"import sys; sys.path.insert(0, {root!r}); "
+            f"exec(compile(open({str(shim)!r}).read(), 'child', 'exec'))", module, *args])
+    ran = _execute_skill_task(folder.task(), folder.config)
+    assert ran.ok, ran.output + ran.stderr
+    report = json.loads(ran.output)
+    assert (report["status"], report["new_entries"]) == ("ok", 1), ran.output
+    with folder.feeds() as conn:
+        [entry] = conn.execute("SELECT title, guid FROM feed_entries").fetchall()
+        [source] = sources.list_sources(conn)
+    assert entry["title"] == "Low tide" and entry["guid"].startswith("imap:")
+    assert source.last_error is None and source.history_id == "7:2"
+    assert PASSWORD not in ran.stdout + ran.stderr
+
+
+def test_a_refused_account_ends_on_its_source(install, monkeypatch):
+    monkeypatch.setattr("istota.scheduler.discover_calendars_for_task", lambda *a: [])
+    install.add_folder(install.add_account(password=None))
+    ran = _execute_skill_task(install.task(), install.config)
+    assert ran.ok and json.loads(ran.output)["status"] == "ok", ran.output
+    with install.feeds() as conn:
+        [source] = sources.list_sources(conn)
+    assert source.last_error_reason == "password_missing" and source.error_count == 0

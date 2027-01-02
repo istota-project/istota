@@ -79,9 +79,15 @@ def claimed_sources(
     *,
     clock: Callable[[], datetime],
     stop: Callable[[], bool],
+    only: Collection[int] | None = None,
 ) -> Iterator[int]:
-    """Claim a provider's due sources one by one, until ``stop`` says so."""
+    """Claim a provider's due sources one by one, until ``stop`` says so.
+
+    ``only`` is the ids to take, when not all.
+    """
     for due in sources.sources_due_for_poll(conn, clock(), provider=provider):
+        if only is not None and due.id not in only:
+            continue
         if stop():
             return
         with transaction(conn):
@@ -213,7 +219,9 @@ def settle(
         conn, source_id, identity=read.identity.value, title=read.identity.title,
         subject=read.item.title or "", text=read.text, now=now,
     )
-    if feed_id is None:
+    # A server that numbered its mail anew names it all again, and the source may
+    # have been regrouped since, where the unique guid of one feed does not hold.
+    if feed_id is None or sources.is_stored(conn, source_id, read.item.guid):
         return 0
     return sources.store_message(conn, feed_id, _without_logo(conn, feed_id, read.item), now=now)
 

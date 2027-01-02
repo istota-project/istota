@@ -539,7 +539,7 @@ class TestBriefings:
 
 _FETCHES = {"list_emails", "read_email", "fetch_emails_full", "search_emails",
             "get_emails_from_senders", "get_newsletters", "get_message", "get_thread",
-            "download_attachments", "download_held_attachments"}
+            "download_attachments", "download_held_attachments", "read_from_open_folder"}
 # Each function that fetches mail, and why what it returns may reach a task.
 _KNOWN = {
     # Asks `is_auth_mail` itself, or hands the mail to a function that does.
@@ -554,6 +554,7 @@ _KNOWN = {
     "briefings/sources/my_email.py": {
         "_resolve_bot", "_resolve_mail_account", "_window_items", "_resolve_gmail"},
     "feeds/providers/gmail.py": {"_read_message"},
+    "feeds/providers/imap.py": {"_read_message"},
     # The poller moves its cursor over every mail and skips the bot's own.
     "transport/email/inbound.py": None,
     "transport/email/held_attachments.py": None,  # a mail the user approved

@@ -77,10 +77,11 @@ _SOURCE_STATEMENTS = (
     """CREATE TABLE IF NOT EXISTS feed_sources (
         id INTEGER PRIMARY KEY,
         -- gmail:<label name as added>. A rename in Gmail changes label_name only.
-        -- alias:<name>, for which a rename changes both.
+        -- alias:<name>, for which a rename changes both. imap:<account id>/<folder>.
         url TEXT NOT NULL UNIQUE,
         provider TEXT NOT NULL,
-        -- Gmail's id for the label, or the token an address is found by.
+        -- Gmail's id for the label, the token an address is found by, or
+        -- <account id>:<folder>.
         label_id TEXT,
         label_name TEXT NOT NULL,
         mailbox TEXT,

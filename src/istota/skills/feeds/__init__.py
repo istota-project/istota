@@ -26,11 +26,11 @@ from istota.skills._cli import (
 from istota.skills._hostpath import READ, WRITE, host_path
 
 
-def _run(args: list[str], *, gmail=None) -> dict:
+def _run(args: list[str], *, gmail=None, mail_accounts=None) -> dict:
     """Resolve the user's FeedsContext, invoke feeds.cli.cli, return parsed JSON.
 
-    ``gmail`` is the ``GmailAccess`` the daemon gave this process, for
-    ``run-scheduled`` alone.
+    ``gmail`` and ``mail_accounts`` are what the daemon gave this process to read
+    mail with, for ``run-scheduled`` alone.
     """
     from istota.config import load_config
     from istota.feeds import UserNotFoundError, ensure_initialised, resolve_for_user
@@ -48,6 +48,7 @@ def _run(args: list[str], *, gmail=None) -> dict:
 
     ensure_initialised(feeds_ctx)
     feeds_ctx.gmail = gmail
+    feeds_ctx.mail_accounts = mail_accounts
 
     result = invoke_click(cli, ["-u", user_id, *args], feeds_ctx)
 
@@ -192,7 +193,7 @@ def cmd_run_scheduled(args):
     cli_args = ["run-scheduled"]
     if args.limit is not None:
         cli_args += ["--limit", str(args.limit)]
-    _output(_run(cli_args, gmail=args.gmail))
+    _output(_run(cli_args, gmail=args.gmail, mail_accounts=args.mail_accounts))
 
 
 def cmd_prune(args):
@@ -313,12 +314,26 @@ def _take_gmail_access():
     return GmailAccess(token=token, refused=refused) if token or refused else None
 
 
+def _take_mail_accounts():
+    """The same for what it signs in to mail accounts with."""
+    from istota.feeds.jobs import MAIL_ACCOUNTS_VAR
+
+    given = os.environ.pop(MAIL_ACCOUNTS_VAR, None)
+    if given is None:
+        return None
+    from istota.feeds.account_access import read_sign_ins
+
+    return read_sign_ins(given)
+
+
 def main(argv=None):
     # Ahead of the parser: whatever the verb, and also when there is none.
     gmail = _take_gmail_access()
+    mail_accounts = _take_mail_accounts()
     parser = build_parser()
     args = parse_and_resolve(parser, argv)
     args.gmail = gmail
+    args.mail_accounts = mail_accounts
 
     if args.command in ("add", "import-opml") and egress_limited():
         fail(limited_refusal(f"feeds {args.command}"), reason=EGRESS_LIMITED_REASON)

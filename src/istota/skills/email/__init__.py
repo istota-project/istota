@@ -313,15 +313,18 @@ def _get_mailbox(config: EmailConfig) -> MailBox:
 
 
 @contextmanager
-def imap_session(config: EmailConfig):
+def imap_session(config: EmailConfig, *, open_inbox: bool = True):
     """A signed-in IMAP session, logged out on exit.
 
     The one login: every reader here and the first-run setup's connection
     check open their session through it, so a check that passes signed in the
-    way the poller will.
+    way the poller will. The sign-in opens the inbox with SELECT, which
+    ``open_inbox=False`` leaves out for a caller that only ever examines.
     """
+    opened = {} if open_inbox else {"initial_folder": None}
     with _get_mailbox(config) as mailbox:
-        mailbox.login(config.imap_user, mail_connect.reveal_password(config.imap_password))
+        mailbox.login(
+            config.imap_user, mail_connect.reveal_password(config.imap_password), **opened)
         yield mailbox
 
 
@@ -507,11 +510,12 @@ def _folder_uidvalidity(mailbox, folder: str) -> int:
                 value = value.decode("ascii", "ignore")
             return int(str(value).strip())
     except Exception as e:
-        logger.debug("UIDVALIDITY absent from SELECT for %s: %s", folder, e)
+        logger.debug("UIDVALIDITY absent from SELECT for %s: %s", folder, type(e).__name__)
     try:
         return int(mailbox.folder.status(folder, ["UIDVALIDITY"])["UIDVALIDITY"])
     except Exception as e:
-        logger.warning("Could not read UIDVALIDITY for folder %s: %s", folder, e)
+        # The type only: a refusal quotes the server, which may name the account.
+        logger.warning("Could not read UIDVALIDITY for folder %s: %s", folder, type(e).__name__)
         return 0
 
 
@@ -529,11 +533,11 @@ def _folder_uidnext(mailbox, folder: str) -> int:
                 value = value.decode("ascii", "ignore")
             return int(str(value).strip())
     except Exception as e:
-        logger.debug("UIDNEXT absent from SELECT for %s: %s", folder, e)
+        logger.debug("UIDNEXT absent from SELECT for %s: %s", folder, type(e).__name__)
     try:
         return int(mailbox.folder.status(folder, ["UIDNEXT"])["UIDNEXT"])
     except Exception as e:
-        logger.warning("Could not read UIDNEXT for folder %s: %s", folder, e)
+        logger.warning("Could not read UIDNEXT for folder %s: %s", folder, type(e).__name__)
         return 0
 
 
@@ -835,6 +839,23 @@ def _msg_to_email(
         list_id=_header_words(msg, "list-id"),
         list_post=_header_words(msg, "list-post"),
     )
+
+
+def read_from_open_folder(mailbox, uid: str) -> Email | None:
+    """One message of the folder the caller has opened, or ``None`` when it is gone.
+
+    Not marked as seen. Raises ``ValueError`` for one that cannot be parsed. The
+    caller asks ``is_auth_mail``, as it would of `read_email`'s.
+    """
+    found = _fetch_each(
+        mailbox, AND(uid=uid), limit=1, reverse=False, build=_msg_to_email,
+        unparsed=lambda _uid: False,
+    )
+    if not found:
+        return None
+    if found[0] is False:
+        raise ValueError("the message could not be parsed")
+    return found[0]
 
 
 _CALENDAR_CONTENT_TYPES = ("text/calendar", "application/ics")

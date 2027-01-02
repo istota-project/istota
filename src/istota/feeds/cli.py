@@ -761,7 +761,9 @@ def _framework_conn():
     if not path:
         return None
     try:
-        return connect_read_only(path)
+        conn = connect_read_only(path)
+        conn.row_factory = sqlite3.Row
+        return conn
     except (sqlite3.Error, OSError) as e:
         logger.warning("feeds: the framework database cannot be opened: %s", type(e).__name__)
         return None
@@ -771,9 +773,10 @@ def _source_polls(ctx: FeedsContext) -> list:
     """The kinds of source this run has to read, each as a call given the deadline.
 
     An address needs nothing from the daemon, so it is read whoever started the
-    run. Gmail is, when the daemon gave this run a token or a reason for none. A
-    run it gave neither leaves the labels due: it is not the module's job, and
-    has no answer to store on them.
+    run. Gmail is, when the daemon gave this run a token or a reason for none,
+    and folders are when it gave the accounts' sign-ins. A run it gave neither
+    leaves the labels and the folders due: it is not the module's job, and has no
+    answer to store on them.
     """
     polls: list = []
     with feeds_db.connect(ctx.db_path) as conn:
@@ -781,6 +784,8 @@ def _source_polls(ctx: FeedsContext) -> list:
             polls.append(_poll_addresses)
     if ctx.gmail is not None:
         polls.append(_poll_gmail)
+    if ctx.mail_accounts is not None:
+        polls.append(_poll_folders)
     return polls
 
 
@@ -804,12 +809,28 @@ def _poll_gmail(ctx: FeedsContext, *, deadline: float) -> list:
             framework_conn.close()
 
 
+def _poll_folders(ctx: FeedsContext, *, deadline: float) -> list:
+    from istota.feeds.providers.imap import poll_due_imap_sources
+
+    framework_conn = _framework_conn()
+    try:
+        return poll_due_imap_sources(
+            ctx, framework_conn=framework_conn, now=datetime.now(timezone.utc),
+            deadline=deadline,
+        )
+    finally:
+        if framework_conn is not None:
+            framework_conn.close()
+
+
 def _add_sources(payload: dict, results: list) -> None:
     """Add the sources to the run's report, by the rules `_poll_report` has for
     feeds. What the user has to put right is not an error."""
-    from istota.feeds.providers.gmail import ACCESS_REASONS
+    from istota.feeds.account_access import USER_REASONS
+    from istota.feeds.gmail_access import ACCESS_REASONS
 
-    failed = [r for r in results if r.reason and r.reason not in ACCESS_REASONS]
+    theirs = ACCESS_REASONS | USER_REASONS
+    failed = [r for r in results if r.reason and r.reason not in theirs]
     throttled = [r for r in results if r.rate_limited]
     payload["sources"] = [
         {
