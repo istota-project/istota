@@ -117,6 +117,7 @@ describe('its height', () => {
     }
     expect(theFrame().style.height).toBe(`${MEASURE_AT + 40}px`);
     expect(new Set(heights).size).toBe(1);
+    expect(page.documentElement.style.overflowY).toBe('hidden');
   });
 
   it('has a limit, above which the frame scrolls', () => {
@@ -125,6 +126,7 @@ describe('its height', () => {
     show();
     settle();
     expect(theFrame().style.height).toBe(`${MAX_HEIGHT}px`);
+    expect(page.documentElement.style.overflowY).toBe('');
   });
 
   it('makes room for a scrollbar below the text', () => {

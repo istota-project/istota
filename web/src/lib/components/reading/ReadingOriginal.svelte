@@ -24,8 +24,13 @@
     // away for the measurement.
     box.style.minHeight = `${box.offsetHeight}px`;
     frame.style.height = `${MEASURE_AT}px`;
+    // No scrollbar takes width from the text meanwhile. And afterwards a part as
+    // high as the window, which grows with the frame, leaves nothing to scroll.
+    root.style.overflowY = 'hidden';
     const scrollbar = Math.max(frame.clientHeight - root.clientHeight, 0);
-    frame.style.height = `${Math.min(root.scrollHeight + scrollbar, MAX_HEIGHT)}px`;
+    const height = root.scrollHeight + scrollbar;
+    frame.style.height = `${Math.min(height, MAX_HEIGHT)}px`;
+    if (height > MAX_HEIGHT) root.style.overflowY = '';
     box.style.minHeight = '';
   }
 

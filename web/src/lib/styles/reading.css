@@ -154,10 +154,10 @@
    caller counted some: an old feed post may hold an <img> that never had an
    address. */
 .reading-body.blocked-pictures img:not([src]) {
+  position: relative;
   display: inline-block;
   box-sizing: border-box;
-  min-width: min(10rem, 100%);
-  min-height: 3rem;
+  overflow: hidden;
   padding: var(--space-2) var(--space-3);
   border: 1px dashed var(--border-default);
   background: var(--surface-badge);
@@ -165,10 +165,22 @@
   color: var(--text-muted);
   vertical-align: top;
 }
+/* Over the broken-image icon that Chromium puts before the description. */
+.reading-body.blocked-pictures img:not([src])::after {
+  content: attr(alt);
+  position: absolute;
+  inset: 0;
+  padding: inherit;
+  background: inherit;
+}
+/* No room inside, or Chromium frames it a second time. */
 .reading-body.blocked-pictures img:not([src]):is([alt=''], :not([alt])) {
-  min-width: 3rem;
+  box-sizing: content-box;
+  width: 0;
+  height: 0;
+  padding: var(--space-6);
 }
 
 .reading-quoted {
-  margin-top: var(--space-4);
+  margin-top: var(--space-2);
 }
