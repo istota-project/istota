@@ -22,22 +22,32 @@ from time import monotonic
 
 import click
 
+from istota import db as framework_db
+from istota.feeds import account_access, alias_mail, sources
 from istota.feeds import db as feeds_db
-from istota.feeds import sources
 from istota.feeds._migrate import ensure_initialised
 from istota.feeds.models import (
+    GROUP_BY_SENDER,
+    IMAP_SOURCE_SCHEME,
     SOURCE_GROUPINGS,
     default_poll_interval_for,
     FeedsContext,
+    SourceRecord,
     detect_source_type,
     http_image_url,
+    imap_label_id,
     is_mail_feed_url,
     is_source_url,
     normalize_feed_url,
+    parse_alias_source,
+    parse_imap_label_id,
+    parse_imap_source,
 )
 from istota.feeds.workspace import synthesize_feeds_context
+from istota.lib.date_parse import iso_utc
 from istota.lib.sqlite_util import connect_read_only
 from istota.lib.web_url import safe_http_url
+from istota.mail import accounts, aliases
 
 logger = logging.getLogger("istota.feeds.cli")
 
@@ -112,6 +122,71 @@ def _resolve_interval(
 
 
 # ---------------------------------------------------------------------------
+# Sources of mail
+# ---------------------------------------------------------------------------
+
+
+def _mail_accounts(ctx: FeedsContext) -> list[accounts.MailAccount]:
+    """The user's mail accounts, those turned off too."""
+    if ctx.config is None:
+        return []
+    with framework_db.get_db(ctx.config.db_path) as conn:
+        return accounts.list_accounts(conn, ctx.user_id)
+
+
+def _source_urls(ctx: FeedsContext, listed: list[SourceRecord]) -> dict[int, str]:
+    """Each source's URL as `add` and `remove` take it, by source id.
+
+    A folder is stored under its account's id, and named by the account's slug,
+    which the user can change. One whose account is gone keeps the id.
+    """
+    slugs = {}
+    if any(s.provider == "imap" for s in listed):
+        slugs = {a.id: a.slug for a in _mail_accounts(ctx)}
+    urls = {}
+    for source in listed:
+        named = parse_imap_label_id(source.label_id) if source.provider == "imap" else None
+        urls[source.id] = (
+            f"{IMAP_SOURCE_SCHEME}{slugs[named[0]]}/{named[1]}"
+            if named and named[0] in slugs else source.url
+        )
+    return urls
+
+
+def _folder_parts(url: str) -> tuple[str, str]:
+    """What ``imap:<account>/<folder>`` names as the account, and the folder."""
+    account, _, folder = url.strip()[len(IMAP_SOURCE_SCHEME):].partition("/")
+    account = account.strip().lower()
+    if not account or not folder.strip():
+        raise ValueError(
+            "A folder is written imap:<account>/<folder>, for example imap:work/Newsletters.")
+    return account, folder
+
+
+def _find_source(ctx: FeedsContext, conn: sqlite3.Connection, url: str) -> SourceRecord | None:
+    """The source a URL names, a folder's by its account's slug.
+
+    A folder whose account is gone goes by the account's id, as `list` shows it.
+    Raises ``ValueError`` where one word is the slug of one account and the id of
+    another, and both have the folder.
+    """
+    if detect_source_type(url) != "imap":
+        return sources.find_source(conn, url)
+    account, folder = _folder_parts(url)
+    ids = {a.id for a in _mail_accounts(ctx) if a.slug == account}
+    if account.isascii() and account.isdigit():
+        ids.add(int(account))
+    found = [
+        source for source in (
+            sources.find_source(conn, f"{IMAP_SOURCE_SCHEME}{i}/{folder}") for i in sorted(ids)
+        ) if source is not None
+    ]
+    if len(found) > 1:
+        raise ValueError("Two mail accounts go by this name. Remove the folder on the settings page.")
+    return found[0] if found else None
+
+
+# ---------------------------------------------------------------------------
 # list / categories / entries
 # ---------------------------------------------------------------------------
 
@@ -127,16 +202,17 @@ def _category_fields(cats: dict, category_id: int | None) -> dict:
 @cli.command("list")
 @pass_ctx
 def cmd_list(ctx: FeedsContext) -> None:
-    """List subscribed feeds and Gmail labels.
+    """List subscribed feeds, and the sources of mail that make feeds.
 
-    A mail feed carries ``source``, the label it came from. Whether it
-    is being read, and any error, is on that label under ``sources``.
+    A mail feed carries ``source``, the label, address or folder it came from.
+    Whether it is being read, and any error, is on that one under ``sources``.
     """
     with feeds_db.connect(ctx.db_path) as conn:
         cats = {c.id: c for c in feeds_db.list_categories(conn)}
         feeds = feeds_db.list_feeds(conn)
-        labels = sources.list_sources(conn)
-    label_urls = {s.id: s.url for s in labels}
+        listed = sources.list_sources(conn)
+    urls = _source_urls(ctx, listed)
+    addresses = _live_addresses(ctx, listed)
     rows = [
         {
             "id": f.id,
@@ -150,17 +226,21 @@ def cmd_list(ctx: FeedsContext) -> None:
             "last_error": f.last_error,
             "error_count": f.error_count,
             "next_poll_at": f.next_poll_at,
-            **({"source": label_urls[f.source_id]} if f.source_id is not None else {}),
+            **({"source": urls[f.source_id]} if f.source_id is not None else {}),
         }
         for f in feeds
     ]
     source_rows = [
         {
             "id": s.id,
-            "url": s.url,
+            "url": urls[s.id],
+            "kind": s.provider,
             "label": s.label_name,
+            "group_by": s.group_by,
+            **({"addresses": addresses[s.id]} if s.provider == "alias" else {}),
             **_category_fields(cats, s.category_id),
-            "poll_interval_minutes": s.poll_interval_minutes,
+            # Mail to an address comes by itself.
+            "poll_interval_minutes": None if s.provider == "alias" else s.poll_interval_minutes,
             "last_read_at": s.last_read_at,
             "last_error": s.last_error,
             "last_error_reason": s.last_error_reason,
@@ -170,9 +250,27 @@ def cmd_list(ctx: FeedsContext) -> None:
             "skipped_auth": s.skipped_auth,
             "skipped_unreadable": s.skipped_unreadable,
         }
-        for s in labels
+        for s in listed
     ]
     _output({"status": "ok", "count": len(rows), "feeds": rows, "sources": source_rows})
+
+
+def _live_addresses(ctx: FeedsContext, listed: list[SourceRecord]) -> dict[int, list[dict]]:
+    """The addresses that take mail, by source id, with the mails held for the user."""
+    mine = {s.label_id: s.id for s in listed if s.provider == "alias"}
+    found: dict[int, list[dict]] = {source_id: [] for source_id in mine.values()}
+    if not mine or ctx.config is None:
+        return found
+    with framework_db.get_db(ctx.config.db_path) as conn:
+        held = aliases.count_messages(conn, ctx.user_id)
+        for alias in aliases.list_aliases(conn, ctx.user_id):
+            if alias.feed_ref in mine and alias.status == "live":
+                found[mine[alias.feed_ref]].append({
+                    "address": alias.alias,
+                    "last_received_at": iso_utc(alias.last_received_at),
+                    "held": held.get(alias.id, 0),
+                })
+    return found
 
 
 @cli.command("categories")
@@ -399,27 +497,37 @@ def cmd_mark_read(
 
 
 @cli.command("add")
-@click.option("--url", required=True, help="Feed URL, tumblr:/arena: identifier or gmail:<label>")
-@click.option("--title", help="Display title (not for a Gmail label)")
+@click.option("--url", required=True, help=(
+    "Feed URL, tumblr:/arena: identifier, gmail:<label>, alias:<name> for a new mail "
+    "address, or imap:<account>/<folder>"
+))
+@click.option("--title", help="Display title (for a feed only, not for mail)")
 @click.option("--category", help="Category slug (creates if missing)")
 @click.option("--poll-interval-minutes", type=int, help="Override per-feed poll interval")
 @click.option(
     "--group-by", type=click.Choice(SOURCE_GROUPINGS),
-    help="For a Gmail label: a feed for each sender (default), or one for the label",
+    help="For mail: a feed for each sender (default), or one for all of it (label)",
 )
 @pass_ctx
 def cmd_add(ctx: FeedsContext, url, title, category, poll_interval_minutes, group_by) -> None:
-    """Subscribe to a feed, or have the mail under a Gmail label made into feeds."""
+    """Subscribe to a feed, or have mail made into feeds: what is under a Gmail
+    label, what comes to an address made for it, or a folder of a mail account."""
     if is_mail_feed_url(url):
         _output(_err(
-            "A mail feed is made from its Gmail label. Add that, as gmail:<label>."
+            "A mail feed is made from where its mail is. Add that, as gmail:<label>, "
+            "alias:<name> or imap:<account>/<folder>."
         ))
         return
     if is_source_url(url):
-        _add_gmail_label(ctx, url, title, category, poll_interval_minutes, group_by)
+        if title:
+            _output(_err("This takes no title: its feeds are named by their mail."))
+            return
+        add = _add_address if detect_source_type(url) == "alias" else _add_polled_source
+        add(ctx, url, category, poll_interval_minutes, group_by)
         return
     if group_by:
-        _output(_err("--group-by is for a Gmail label."))
+        _output(_err(
+            "--group-by is for a Gmail label, an address or a folder of a mail account."))
         return
 
     # Canonicalize before anything looks at it, including the existence check:
@@ -467,17 +575,23 @@ def cmd_add(ctx: FeedsContext, url, title, category, poll_interval_minutes, grou
     _output(_ok(feed=feed_payload))
 
 
-def _add_gmail_label(
-    ctx: FeedsContext, url, title, category, poll_interval_minutes, group_by,
-) -> None:
-    if title:
-        _output(_err("A Gmail label takes no title: its feeds are named by their mail."))
-        return
-    given = {}
+def _add_polled_source(ctx: FeedsContext, url, category, poll_interval_minutes, group_by) -> None:
+    """Add a Gmail label or a folder of a mail account."""
+    given: dict = {}
     if poll_interval_minutes is not None:
         given["poll_interval_minutes"] = poll_interval_minutes
     if group_by:
         given["group_by"] = group_by
+    noun = "label"
+    if detect_source_type(url) == "imap":
+        noun = "folder"
+        try:
+            account_id, folder = _account_folder(ctx, url)
+        except ValueError as e:
+            _output(_err(str(e)))
+            return
+        url = f"{IMAP_SOURCE_SCHEME}{account_id}/{folder}"
+        given["label_id"] = imap_label_id(account_id, folder)
     with feeds_db.connect(ctx.db_path) as conn:
         cat_id = feeds_db.ensure_category(conn, category) if category else None
         try:
@@ -489,29 +603,96 @@ def _add_gmail_label(
     _output(_ok(
         source={
             "id": source.id,
-            "url": source.url,
+            "url": _source_urls(ctx, [source])[source.id],
             "category": category or None,
             "poll_interval_minutes": source.poll_interval_minutes,
             "group_by": source.group_by,
         },
-        message="The label is read by the next scheduled run, within about five "
+        message=f"The {noun} is read by the next scheduled run, within about five "
         "minutes. If it cannot be read, `feeds list` then says why under `sources`.",
     ))
 
 
+def _account_folder(ctx: FeedsContext, url: str) -> tuple[int, str]:
+    """The account's id and the folder in ``imap:<slug>/<folder>``, of an account of
+    the user's that can be read. Raises ``ValueError`` with text for the user."""
+    slug, folder = _folder_parts(url)
+    if ctx.config is None:
+        raise ValueError("Mail accounts are not available here.")
+    account = next((a for a in _mail_accounts(ctx) if a.slug == slug), None)
+    refused = account_access.access_refusal(ctx.config, account)
+    if refused == "account_not_found" and account is None:
+        raise ValueError(f'There is no connected mail account "{slug}".')
+    if refused is not None:
+        raise ValueError(account_access.ERROR_TEXTS[refused])
+    return parse_imap_source(f"{IMAP_SOURCE_SCHEME}{account.id}/{folder}")
+
+
+def _add_address(ctx: FeedsContext, url, category, poll_interval_minutes, group_by) -> None:
+    """Make an address, which has to be counted by the skill proxy."""
+    if os.environ.get(aliases.MINT_COUNTED_VAR) != "1":
+        _output(_err(
+            "nothing counted this call, so no address was made. In a task, run it as "
+            '`istota-skill feeds add --url "alias:NAME"`, with `add` first and `--url` '
+            "in full. Anywhere else, use the feed settings page.",
+            reason="alias_mint_not_counted",
+        ))
+        return
+    if poll_interval_minutes is not None:
+        _output(_err("An address takes no interval: its mail arrives by itself."))
+        return
+    if ctx.config is None:
+        _output(_err("Addresses are not available here."))
+        return
+    try:
+        source, alias = alias_mail.create_source(
+            ctx.config, ctx.user_id, name=parse_alias_source(url), category_id=None,
+            group_by=group_by or GROUP_BY_SENDER, skip_auth=True, skip_transactional=True,
+        )
+    except aliases.AliasRefused as e:
+        _output(_err(alias_mail.NO_ADDRESS_TEXTS.get(e.reason, str(e)), reason=e.reason))
+        return
+    except ValueError as e:
+        _output(_err(str(e)))
+        return
+    if category:
+        # Only now, so that a refused address leaves no category behind.
+        with feeds_db.connect(ctx.db_path) as conn:
+            sources.update_source(
+                conn, source.id, category_id=feeds_db.ensure_category(conn, category))
+            conn.commit()
+    _output(_ok(
+        source={
+            "id": source.id,
+            "url": source.url,
+            "category": category or None,
+            "group_by": source.group_by,
+            "addresses": [{"address": alias.alias}],
+        },
+        message="Mail sent to this address becomes posts, each within a few minutes. "
+        "Mail that asks to confirm a subscription is held, and the user gets a "
+        "notification about it.",
+    ))
+
+
 @cli.command("remove")
-@click.option("--url", help="Feed URL to unsubscribe, or gmail:<label>")
+@click.option("--url", help=(
+    "Feed URL to unsubscribe, or gmail:<label>, alias:<name> or imap:<account>/<folder>"
+))
 @click.option("--id", "feed_id", type=int, help="DB feed id")
 @pass_ctx
 def cmd_remove(ctx: FeedsContext, url, feed_id) -> None:
     """Unsubscribe by URL or DB id.
 
-    A Gmail label goes with all its feeds. A single one of them is
-    remembered as removed, so its next mail does not bring it
-    back.
+    A Gmail label, an address or a folder goes with all its feeds, and an
+    address takes no more mail. A single one of the feeds is remembered as
+    removed, so its next mail does not bring it back.
     """
     if not url and not feed_id:
         _output(_err("specify --url or --id"))
+        return
+    if url and is_source_url(url):
+        _remove_source(ctx, url)
         return
 
     with feeds_db.connect(ctx.db_path) as conn:
@@ -523,16 +704,6 @@ def cmd_remove(ctx: FeedsContext, url, feed_id) -> None:
                 _output(_err(f"no feed with id {feed_id}"))
                 return
             url = row["url"]
-        elif is_source_url(url):
-            source = sources.find_source(conn, url)
-            if source is not None:
-                feeds_removed = conn.execute(
-                    "SELECT COUNT(*) FROM feeds WHERE source_id = ?", (source.id,),
-                ).fetchone()[0]
-                sources.delete_source(conn, source.id)
-                conn.commit()
-                _output(_ok(removed_url=source.url, feeds_removed=feeds_removed))
-                return
 
         if feeds_db.get_feed_by_url(conn, url) is None:
             # Three spellings can name one feed and only one of them is stored.
@@ -574,6 +745,37 @@ def cmd_remove(ctx: FeedsContext, url, feed_id) -> None:
     _output(result)
 
 
+def _remove_source(ctx: FeedsContext, url: str) -> None:
+    with feeds_db.connect(ctx.db_path) as conn:
+        try:
+            source = _find_source(ctx, conn, url)
+        except ValueError as e:
+            _output(_err(str(e)))
+            return
+        if source is None:
+            _output(_err(f"no feed with url {url}"))
+            return
+        feeds_removed = conn.execute(
+            "SELECT COUNT(*) FROM feeds WHERE source_id = ?", (source.id,),
+        ).fetchone()[0]
+        if source.provider != "alias":
+            sources.delete_source(conn, source.id)
+            conn.commit()
+    removed = _ok(removed_url=_source_urls(ctx, [source])[source.id], feeds_removed=feeds_removed)
+    if source.provider == "alias":
+        if ctx.config is None:
+            _output(_err("Addresses are not available here."))
+            return
+        removed["addresses_turned_off"] = [
+            a["address"] for a in _live_addresses(ctx, [source])[source.id]]
+        try:
+            alias_mail.delete_source(ctx.config, ctx.user_id, source.id)
+        except LookupError:
+            _output(_err(f"no feed with url {url}"))
+            return
+    _output(removed)
+
+
 # ---------------------------------------------------------------------------
 # mail feeds
 # ---------------------------------------------------------------------------
@@ -581,7 +783,7 @@ def cmd_remove(ctx: FeedsContext, url, feed_id) -> None:
 
 @cli.group("mail-feeds")
 def mail_feeds_group() -> None:
-    """The feeds made from Gmail labels, by mail feed id."""
+    """The feeds made from mail, by mail feed id."""
 
 
 @mail_feeds_group.command("list")
@@ -590,12 +792,13 @@ def cmd_mail_feeds_list(ctx: FeedsContext) -> None:
     """List mail feeds, removed ones too. Merged ones share a feed_id."""
     with feeds_db.connect(ctx.db_path) as conn:
         cats = {c.id: c for c in feeds_db.list_categories(conn)}
-        label_urls = {s.id: s.url for s in sources.list_sources(conn)}
+        listed = sources.list_sources(conn)
         mail_feeds = sources.list_mail_feeds(conn)
+    urls = _source_urls(ctx, listed)
     rows = [
         {
             "id": n.id,
-            "source": label_urls[n.source_id],
+            "source": urls[n.source_id],
             "title": n.title,
             "identity": n.identity,
             "match_text": n.match_text,
@@ -668,8 +871,8 @@ def cmd_refresh(ctx: FeedsContext, feed_id) -> None:
     is the one command whose whole purpose is "poll this now", so it is also
     the manual release for a lease whose process is gone.
 
-    A mail feed is never polled by itself, so its Gmail label is made
-    due in its place.
+    A mail feed is never polled by itself, so the label, address or folder it
+    came from is made due in its place.
     """
     feeds_db.init_db(ctx.db_path)
     with feeds_db.connect(ctx.db_path) as conn:
@@ -683,15 +886,17 @@ def cmd_refresh(ctx: FeedsContext, feed_id) -> None:
                 "SELECT source_id FROM feeds WHERE id = ? AND source_id IS NOT NULL",
                 (feed_id,),
             ).fetchone()
-            labels = sources.make_due(conn, feed["source_id"]) if feed else []
+            made_due = sources.make_due(conn, feed["source_id"]) if feed else []
         else:
             cur = conn.execute(
                 "UPDATE feeds SET next_poll_at = NULL, poll_claimed_until = NULL "
                 "WHERE source_id IS NULL"
             )
-            labels = sources.make_due(conn)
+            made_due = sources.make_due(conn)
         conn.commit()
-    _output(_ok(reset_count=cur.rowcount + len(labels), sources=[s.url for s in labels]))
+    urls = _source_urls(ctx, made_due)
+    _output(_ok(
+        reset_count=cur.rowcount + len(made_due), sources=[urls[s.id] for s in made_due]))
 
 
 def _poll_feeds(ctx: FeedsContext, limit, *, max_run_seconds: float) -> list:
@@ -859,8 +1064,11 @@ def cmd_poll(ctx: FeedsContext, limit) -> None:
 
     payload = _poll_report(_poll_feeds(ctx, limit, max_run_seconds=DEFAULT_MAX_RUN_SECONDS))
     with feeds_db.connect(ctx.db_path) as conn:
-        labels = sources.list_sources(conn)
-    _output({**payload, "sources": [{"url": s.url, "status": "scheduled"} for s in labels]})
+        listed = sources.list_sources(conn)
+    urls = _source_urls(ctx, listed)
+    _output({
+        **payload, "sources": [{"url": urls[s.id], "status": "scheduled"} for s in listed],
+    })
 
 
 @cli.command("run-scheduled")
@@ -967,15 +1175,24 @@ def cmd_import_opml(ctx: FeedsContext, opml_path) -> None:
 
 @cli.command("export-opml")
 @click.option("--output", "-o", type=click.Path(dir_okay=False), help="Write to file (default: stdout)")
+@click.option("--json", "as_json", is_flag=True, help="Answer in JSON, with the OPML under `raw`")
 @pass_ctx
-def cmd_export_opml(ctx: FeedsContext, output) -> None:
-    """Export subscriptions as OPML 2.0."""
-    from istota.feeds.opml import export_opml
+def cmd_export_opml(ctx: FeedsContext, output, as_json) -> None:
+    """Export subscriptions as OPML 2.0.
+
+    ``sources_left_out`` names the addresses and the folders, which are in no export.
+    """
+    from istota.feeds.opml import export_opml, exported
 
     text = export_opml(ctx)
+    with feeds_db.connect(ctx.db_path) as conn:
+        left_out = [s for s in sources.list_sources(conn) if not exported(s)]
+    extra = {"sources_left_out": list(_source_urls(ctx, left_out).values())} if left_out else {}
     if output:
         Path(output).write_text(text)
-        _output(_ok(path=str(output), bytes=len(text)))
+        _output(_ok(path=str(output), bytes=len(text), **extra))
+    elif as_json:
+        _output(_ok(raw=text, **extra))
     else:
         # Raw OPML on stdout — caller asked for it; bypass JSON wrapping.
         click.echo(text)

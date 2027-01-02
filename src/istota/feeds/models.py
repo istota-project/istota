@@ -11,7 +11,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
 from istota.lib.addresses import addresses_in_text
@@ -19,6 +19,9 @@ from istota.lib.retry_after import parse_retry_after as _parse_retry_after
 from istota.lib.retry_after import retry_after_from_headers as _retry_after_from_headers
 from istota.lib.web_url import safe_http_url
 from istota.sandbox.vpn_route import VpnRoute
+
+if TYPE_CHECKING:
+    from istota.config import Config
 
 
 # URL-scheme prefixes that bypass the RSS poller and route to native API
@@ -302,7 +305,9 @@ class FeedsContext:
     every kind of feed is read through the VPN from. ``gmail`` is set in the
     scheduler's own poll while a Gmail source is due, and nowhere else, and so is
     ``mail_accounts``, by account id, while a folder is. ``mail_private_hosts`` is
-    what ``[private_hosts]`` grants to ``mail_accounts``.
+    what ``[private_hosts]`` grants to ``mail_accounts``. ``config`` is for the
+    CLI's commands on addresses and mail accounts, which are in the framework
+    database; the standalone CLI has none, and neither kind.
     """
     user_id: str
     data_dir: Path
@@ -314,6 +319,7 @@ class FeedsContext:
     gmail: GmailAccess | None = None
     mail_accounts: dict[int, MailAccountAccess] | None = None
     mail_private_hosts: list[str] = field(default_factory=list)
+    config: Config | None = field(default=None, repr=False)
 
     def ensure_dirs(self) -> None:
         """Create the data dir and the SQLite parent dir."""

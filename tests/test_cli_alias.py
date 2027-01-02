@@ -19,6 +19,7 @@ from istota.config import load_config
 from istota.mail import aliases
 from istota.sandbox.skill_proxy import SkillProxy
 from istota.skills import email as email_skill
+from istota.skills import feeds as feeds_skill
 
 DOMAIN = "bot.example.com"
 FENCE = "[UNTRUSTED EMAIL CONTENT"
@@ -351,11 +352,11 @@ def sock():
         yield Path(directory) / "s.sock"
 
 
-def _ask(path, *args):
+def _ask(path, *args, skill="email"):
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
         client.settimeout(60)
         client.connect(str(path))
-        client.sendall(json.dumps({"skill": "email", "args": list(args)}).encode() + b"\n")
+        client.sendall(json.dumps({"skill": skill, "args": list(args)}).encode() + b"\n")
         data = b""
         while b"\n" not in data:
             chunk = client.recv(65536)
@@ -368,7 +369,8 @@ def _ask(path, *args):
 def _proxy(sock, config_path, limit, **env):
     import os
     base = {"PATH": os.environ["PATH"], "HOME": str(config_path.parent),
-            "ISTOTA_CONFIG_PATH": str(config_path), "ISTOTA_USER_ID": "alice", **env}
+            "ISTOTA_CONFIG_PATH": str(config_path), "ISTOTA_USER_ID": "alice",
+            "FEEDS_USER": "alice", **env}
     return SkillProxy(sock, {}, base, alias_mint_limit=limit)
 
 
@@ -430,3 +432,84 @@ class TestTheMintBudget:
         assert load_config().security.alias_mints_per_task == 3
         _write_config(config_path, extra="[security]\nalias_mints_per_task = -1")
         assert load_config().security.alias_mints_per_task == 3
+
+
+#: Ways to ask the feeds skill for an address that the parser takes, and ways one
+#: might try, that are not counted.
+FEED_SPELLINGS = [
+    ["--", "add", "--url", "alias:Projects"],
+    ["add", "--ur", "alias:Projects"],
+    ["add", "--u=alias:Projects"],
+    ["add", "--url", "https://example.com/feed.xml", "--ur", "alias:Projects"],
+    ["ADD", "--url", "alias:Projects"],
+    ["add ", "--url", "alias:Projects"],
+    ["import-opml", "alias:Projects"],
+]
+
+
+@pytest.fixture
+def feeds_config(config_path, monkeypatch):
+    """Alice has Feeds, over the workspace the database is in."""
+    text = config_path.read_text()
+    config_path.write_text(f'workspace_path = "{config_path.parent}"\n{text}')
+    monkeypatch.setenv("FEEDS_USER", "alice")
+    return config_path
+
+
+class TestTheMintBudgetOfTheFeedsSkill:
+    """`feeds add --url alias:NAME` makes an address too, out of the same number."""
+
+    def test_both_skills_spend_one_number_and_a_refused_one_counts(self, sock, feeds_config, conn):
+        def add(name):
+            return _ask(sock, "add", "--url", f"alias:{name}", skill="feeds")
+
+        with _proxy(sock, feeds_config, 4):
+            code, out = add("Projects")
+            assert code == 0
+            assert aliases.get_alias_by_address(conn, out["source"]["addresses"][0]["address"]).purpose == "feed"
+            assert add("projects")[1]["status"] == "error"
+            assert _ask(sock, "alias", "new", "--service", "acme")[0] == 0
+            assert _ask(sock, "add", "--url=ALIAS: Lists", skill="feeds")[0] == 0
+            code, out = add("More")
+            assert code == 1 and out["reason"] == "alias_mint_limit"
+            assert _ask(sock, "alias", "new", "--service", "acme")[1]["reason"] == "alias_mint_limit"
+            # A feed, a listing and a removal are not counted, and go on.
+            assert _ask(sock, "add", "--url", "https://example.com/feed.xml", "--title",
+                        "alias: a title", skill="feeds")[0] == 0
+            assert [s["label"] for s in _ask(sock, "list", skill="feeds")[1]["sources"]] == [
+                "Lists", "Projects"]
+            assert _ask(sock, "remove", "--url", "alias:Lists", skill="feeds")[0] == 0
+        assert _count(conn) == 3
+
+    def test_zero_is_none(self, sock, feeds_config, conn):
+        with _proxy(sock, feeds_config, 0):
+            code, out = _ask(sock, "add", "--url", "alias:Projects", skill="feeds")
+        assert code == 1 and out["reason"] == "alias_mint_limit"
+        assert _count(conn) == 0
+
+    def test_another_spelling_makes_nothing_through_the_proxy(self, sock, feeds_config, conn):
+        # The base env carrying the mark must not stand in for a count.
+        with _proxy(sock, feeds_config, 9, **{aliases.MINT_COUNTED_VAR: "1"}):
+            for argv in FEED_SPELLINGS[:4]:
+                code, out = _ask(sock, *argv, skill="feeds")
+                assert code == 1 and out["reason"] == "alias_mint_not_counted", argv
+            assert _ask(sock, "list", skill="feeds")[1]["sources"] == []
+        assert _count(conn) == 0
+
+    @pytest.mark.parametrize("argv", FEED_SPELLINGS, ids=" ".join)
+    def test_another_spelling_makes_nothing(self, argv, feeds_config, conn, monkeypatch, capsys):
+        monkeypatch.delenv(aliases.MINT_COUNTED_VAR, raising=False)
+        with pytest.raises(SystemExit):
+            feeds_skill.main(argv)
+        assert _count(conn) == 0
+
+    def test_the_parser_takes_some_of_them(self):
+        """The control: without the mark these would be uncounted addresses."""
+        taken = []
+        for argv in FEED_SPELLINGS:
+            try:
+                args = feeds_skill.build_parser().parse_args(argv)
+            except SystemExit:
+                continue
+            taken.append((args.command, getattr(args, "url", "")))
+        assert taken.count(("add", "alias:Projects")) == 4

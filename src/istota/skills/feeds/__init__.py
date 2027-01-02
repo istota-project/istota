@@ -49,6 +49,7 @@ def _run(args: list[str], *, gmail=None, mail_accounts=None) -> dict:
     ensure_initialised(feeds_ctx)
     feeds_ctx.gmail = gmail
     feeds_ctx.mail_accounts = mail_accounts
+    feeds_ctx.config = istota_cfg
 
     result = invoke_click(cli, ["-u", user_id, *args], feeds_ctx)
 
@@ -59,7 +60,7 @@ def _run(args: list[str], *, gmail=None, mail_accounts=None) -> dict:
         }
     if result.exit_code not in (0, None):
         raw = (result.stdout or f"exit {result.exit_code}").strip()
-        return {"status": "error", "error": unwrap_inner_error(raw)}
+        return {"status": "error", **_reason(raw), "error": unwrap_inner_error(raw)}
 
     output = (result.stdout or "").strip()
     if not output:
@@ -67,8 +68,16 @@ def _run(args: list[str], *, gmail=None, mail_accounts=None) -> dict:
     try:
         return json.loads(output)
     except json.JSONDecodeError:
-        # Some commands (export-opml without --output) emit raw OPML on stdout.
-        return {"status": "ok", "raw": output}
+        return {"status": "error", "error": "the feeds CLI did not answer in JSON"}
+
+
+def _reason(raw: str) -> dict:
+    """The ``reason`` of a refusal that has one."""
+    try:
+        reason = json.loads(raw).get("reason")
+    except (ValueError, AttributeError):
+        return {}
+    return {"reason": reason} if reason else {}
 
 
 LABEL = "FEED CONTENT"
@@ -209,11 +218,11 @@ def cmd_import_opml(args):
 
 
 def cmd_export_opml(args):
-    result = _run(["export-opml"])
+    result = _run(["export-opml", "--json"])
     if args.output and result.get("status") == "ok":
-        text = result["raw"]
+        text = result.pop("raw")
         write_resolved(Path(args.output), text.encode("utf-8"))
-        result = {"status": "ok", "path": args.output, "bytes": len(text)}
+        result.update(path=args.output, bytes=len(text))
     _output(result)
 
 
@@ -225,11 +234,11 @@ def cmd_export_opml(args):
 def build_parser():
     parser = argparse.ArgumentParser(
         prog="python -m istota.skills.feeds",
-        description="Native feeds (RSS / Atom / Tumblr / Are.na / Gmail labels)",
+        description="Native feeds (RSS / Atom / Tumblr / Are.na / mail)",
     )
     sub = parser.add_subparsers(dest="command")
 
-    sub.add_parser("list", help="List subscribed feeds and Gmail labels")
+    sub.add_parser("list", help="List subscribed feeds, and the mail that is read as feeds")
     sub.add_parser("categories", help="List categories")
 
     p_ent = sub.add_parser("entries", help="List entries")
@@ -245,21 +254,27 @@ def build_parser():
     p_ent.add_argument("--order", choices=["published_at", "created_at", "id"])
     p_ent.add_argument("--direction", choices=["asc", "desc"])
 
-    p_add = sub.add_parser("add", help="Subscribe to a feed, or make feeds of the mail under a Gmail label")
-    p_add.add_argument("--url", required=True, help="Feed URL, tumblr:NAME, arena:SLUG or gmail:LABEL")
-    p_add.add_argument("--title", help="Not for a Gmail label")
+    p_add = sub.add_parser("add", help="Subscribe to a feed, or have mail read as feeds")
+    p_add.add_argument("--url", required=True, help=(
+        "Feed URL, tumblr:NAME, arena:SLUG, gmail:LABEL, alias:NAME (makes a mail address) "
+        "or imap:ACCOUNT/FOLDER"
+    ))
+    p_add.add_argument("--title", help="Not for mail")
     p_add.add_argument("--category")
-    p_add.add_argument("--poll-interval-minutes", type=int)
+    p_add.add_argument("--poll-interval-minutes", type=int, help="Not for an address")
     p_add.add_argument(
         "--group-by", choices=["sender", "label"],
-        help="For a Gmail label: a feed for each sender (default), or one for the label",
+        help="For mail: a feed for each sender (default), or one for all of it (label)",
     )
 
-    p_rm = sub.add_parser("remove", help="Unsubscribe from a feed, a mail feed or a Gmail label")
-    p_rm.add_argument("--url", help="gmail:LABEL removes the label with all its feeds")
+    p_rm = sub.add_parser("remove", help="Unsubscribe from a feed or a mail feed, or stop reading mail as feeds")
+    p_rm.add_argument("--url", help=(
+        "gmail:LABEL, alias:NAME and imap:ACCOUNT/FOLDER go with all their feeds, and an "
+        "address takes no more mail"
+    ))
     p_rm.add_argument("--id", type=int, help="Feed id")
 
-    p_news = sub.add_parser("mail-feeds", help="The feeds made from Gmail labels")
+    p_news = sub.add_parser("mail-feeds", help="The feeds made from mail")
     news = p_news.add_subparsers(dest="action", required=True)
     news.add_parser("list", help="List mail feeds, removed ones too")
     p_restore = news.add_parser("restore", help="Bring a removed mail feed back, with an empty feed")

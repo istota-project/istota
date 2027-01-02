@@ -10,7 +10,9 @@ understands two variants of feed URL:
    provider modules. Lets old exports import cleanly.
 
 A Gmail label is one outline, ``gmail:<label>``, in both directions. The feeds
-of its feeds are in no export: reading the label makes them again.
+made from it are in no export: reading the label makes them again. An address
+and a folder of a mail account are in no export and no import (`exported`): the
+address cannot be made again elsewhere, and the account is this server's.
 """
 
 from __future__ import annotations
@@ -25,6 +27,7 @@ from istota.feeds import sources
 from istota.feeds.models import (
     GMAIL_SOURCE_SCHEME,
     FeedsContext,
+    SourceRecord,
     default_poll_interval_for,
     detect_source_type,
     is_mail_feed_url,
@@ -67,7 +70,7 @@ def import_opml(ctx: FeedsContext, opml_text: str | bytes) -> ImportResult:
     ``xmlUrl`` become categories; nested outlines with ``xmlUrl`` become
     feeds. Existing feeds (matched by URL after bridger-rewrite) are
     updated; new ones are inserted. A Gmail label already added is skipped,
-    with its settings as they are.
+    with its settings as they are, and so is every address and folder.
     """
     if isinstance(opml_text, bytes):
         root = ET.fromstring(opml_text)
@@ -180,12 +183,19 @@ def _import_source(
     conn: sqlite3.Connection, url: str, *, category_id: int | None, result: ImportResult,
 ) -> None:
     try:
+        # An address or a folder is refused for want of what joins it to the
+        # framework database.
         sources.add_source(conn, url, category_id=category_id)
     except ValueError:
-        # Already added, or no label in it.
+        # Or the label is already added, or the URL names none.
         result.feeds_skipped += 1
     else:
         result.feeds_added += 1
+
+
+def exported(source: SourceRecord) -> bool:
+    """Whether a source is in an export."""
+    return source.provider == "gmail"
 
 
 def export_opml(ctx: FeedsContext) -> str:
@@ -200,7 +210,7 @@ def export_opml(ctx: FeedsContext) -> str:
     with feeds_db.connect(ctx.db_path) as conn:
         cats = feeds_db.list_categories(conn)
         feeds = feeds_db.list_subscriptions(conn)
-        labels = sources.list_sources(conn)
+        labels = [s for s in sources.list_sources(conn) if exported(s)]
 
     cat_by_id = {c.id: c for c in cats}
     outlines_by_cat: dict[int | None, list[dict[str, str]]] = {None: []}

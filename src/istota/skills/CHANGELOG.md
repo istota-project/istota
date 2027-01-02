@@ -1,6 +1,8 @@
 # Skills Changelog
 
 ## 2027-01-02
+- `istota-skill feeds add --url "alias:NAME" --category SLUG` makes a mail address whose mail becomes posts in the user's feeds, and prints it. Use it when a user wants an address to subscribe to newsletters with. Mail that asks to confirm a subscription is held for the user, and `istota-skill email alias inbox ADDRESS` reads it. `feeds remove --url alias:NAME` turns the address off for good
+- `istota-skill feeds add --url "imap:ACCOUNT/FOLDER" --category SLUG` reads one folder of a connected mail account as feeds, as `gmail:LABEL` does for a Gmail label. `ACCOUNT` is the slug from `istota-skill email accounts`
 - A scheduled job with `"email"` in its `target` has its answer mailed to the user, and so has a `command` job its output. Write the prompt for the answer and leave out any instruction to mail the user. A prompt that sends the user a mail through `--account` or with `--bcc` now gives them two
 
 ## 2027-01-01

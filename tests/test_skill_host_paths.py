@@ -1125,7 +1125,7 @@ class TestFeedsOpmlIsScoped:
 
         self._feeds("export-opml", "--output", str(dest))
         ran.assert_called_once()
-        assert ran.call_args[0][0] == ["export-opml"]
+        assert ran.call_args[0][0] == ["export-opml", "--json"]
         assert dest.read_text() == "<opml/>"
 
     def test_export_inside_the_workspace_is_allowed(self, mount, ran):

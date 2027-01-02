@@ -725,13 +725,6 @@ class _NoMailAccount(Exception):
         self.reason = reason
 
 
-# Why there is no new address, by `AliasRefused.reason`.
-_NO_ADDRESS = {
-    "catchall_off": "Addresses for mail are turned off on this server.",
-    "limit": "You have as many addresses as this server allows. Turn one off first.",
-}
-
-
 @dataclass(frozen=True)
 class _Linked:
     """What the framework database has to say of a user's sources."""
@@ -909,7 +902,7 @@ def _refused_source_change(error: Exception) -> JSONResponse:
             status_code=status,
         )
     if isinstance(error, aliases.AliasRefused):
-        text = _NO_ADDRESS.get(error.reason, "The address could not be made. Try again.")
+        text = alias_mail.NO_ADDRESS_TEXTS.get(error.reason, "The address could not be made. Try again.")
         return JSONResponse({"error": text, "code": error.reason}, status_code=409)
     if isinstance(error, (LookupError, UserNotFoundError)):
         return JSONResponse(

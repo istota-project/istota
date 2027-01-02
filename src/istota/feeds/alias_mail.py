@@ -219,6 +219,13 @@ def count_left_out(config: Config, user_id: str, received: Received) -> None:
         )
 
 
+# Why no address was made, for the user, by `AliasRefused.reason`.
+NO_ADDRESS_TEXTS = {
+    "catchall_off": "Addresses for mail are turned off on this server.",
+    "limit": "You have as many addresses as this server allows. Turn one off first.",
+}
+
+
 # -- making, replacing and removing -------------------------------------------
 #
 # Every function takes the user whose both rows must be. A source or an address
