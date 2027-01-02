@@ -74,8 +74,9 @@ class TestDeleteGuard:
             assert db.is_room_member(conn, "cpz", "alice")
             assert db.is_room_dismissed(conn, "cpz", "alice")
             assert len(db.get_messages(conn, "cpz")) == 1
-        # hidden from the requester's list
-        assert "cpz" not in {r["token"] for r in web_app._chat_list_rooms("alice")}
+        # archived in the requester's list
+        assert [r["archived"] for r in web_app._chat_list_rooms("alice")
+                if r["token"] == "cpz"] == [True]
 
     def test_delete_web_room_hard_deletes(self, web_config, db_path):
         from istota.webui import app as web_app
@@ -219,6 +220,59 @@ class TestListingCarriesTheTalkRef:
         assert patched["name"] == "#general"
         assert patched["origin"] == listed["origin"] == "web"
         assert patched["talk_token"] == listed["talk_token"] == "tk4ab9cd"
+
+
+class TestArchivedRoomsInTheListing:
+    """An archived room travels in the one list, marked and with no counts."""
+
+    def test_it_has_its_date_and_counts_nothing(self, web_config, db_path):
+        from istota.webui import app as web_app
+        with db.get_db(db_path) as conn:
+            tokens = [db.create_web_chat_room(conn, "alice", n).token for n in ("Old", "Live")]
+        web_app._chat_list_rooms("alice")  # seeds the read cursors
+        with db.get_db(db_path) as conn:
+            for token in tokens:
+                mid = db.add_message(conn, token, role="assistant", body="news",
+                                     origin_surface="web")
+                assert db.set_message_starred(conn, mid, "alice", True)
+            db.set_room_archived_for(conn, tokens[0], "alice", True)
+            conn.execute("UPDATE room_dismissals SET dismissed_at = '2026-12-03 09:30:00'")
+
+        rooms = {r["token"]: r for r in web_app._chat_list_rooms("alice")}
+        keys = ("archived", "archived_at", "unread_count", "starred_count")
+        assert [rooms[tokens[0]][k] for k in keys] == [True, "2026-12-03T09:30:00Z", 0, 0]
+        # Control: the same message and star in the room beside it.
+        assert [rooms[tokens[1]][k] for k in keys] == [False, None, 1, 1]
+
+        with db.get_db(db_path) as conn:
+            db.set_room_archived_for(conn, tokens[0], "alice", False)
+        back = {r["token"]: r for r in web_app._chat_list_rooms("alice")}[tokens[0]]
+        assert [back[k] for k in keys] == [False, None, 0, 1]
+
+    def test_archiving_the_only_room_makes_no_new_one(self, web_config, db_path):
+        from istota.webui import app as web_app
+        with db.get_db(db_path) as conn:
+            token = db.create_web_chat_room(conn, "alice", "Only").token
+            db.set_room_archived_for(conn, token, "alice", True)
+        for _ in range(2):
+            listed = [(r["token"], r["archived"]) for r in web_app._chat_list_rooms("alice")]
+            assert listed == [(token, True)]
+        with db.get_db(db_path) as conn:
+            assert [r.token for r in db.list_rooms(conn, "alice")] == [token]
+
+    def test_a_room_dead_on_its_surface_is_in_neither_list(self, web_config, db_path):
+        from istota.webui import app as web_app
+        with db.get_db(db_path) as conn:
+            db.create_web_chat_room(conn, "alice", "Live")
+            db.register_room(conn, "gone", "alice", origin="talk", name="Gone")
+            db.set_room_archived_for(conn, "gone", "alice", True)
+            db.set_room_archived(conn, "gone", True)
+        assert [r["name"] for r in web_app._chat_list_rooms("alice")] == ["Live"]
+        # The bot is back, and the person's archive stood meanwhile.
+        with db.get_db(db_path) as conn:
+            db.set_room_archived(conn, "gone", False)
+        assert {r["name"]: r["archived"] for r in web_app._chat_list_rooms("alice")} == {
+            "Live": False, "Gone": True}
 
 
 class TestDefaultRoomAsksTheRegistry:

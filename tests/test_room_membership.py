@@ -223,9 +223,10 @@ class TestPerUserHideDoesNotAffectOthers:
         rid = next(r["id"] for r in rooms if r["token"] == "r77")
         assert web_app._chat_delete_room("dave", rid) == "ok"
 
-        # dave no longer sees it; erin still does; the room/transcript live.
-        assert "r77" not in {r["token"] for r in web_app._chat_list_rooms("dave")}
-        assert "r77" in {r["token"] for r in web_app._chat_list_rooms("erin")}
+        # Archived for dave and not for erin; the room/transcript live.
+        for user, archived in (("dave", True), ("erin", False)):
+            assert {r["token"]: r["archived"] for r in web_app._chat_list_rooms(user)} == {
+                "r77": archived}
         with db.get_db(db_path) as conn:
             assert db.get_room(conn, "r77") is not None
             assert db.get_room(conn, "r77").archived is False
@@ -246,7 +247,8 @@ class TestPerUserHideDoesNotAffectOthers:
         with db.get_db(db_path) as conn:
             assert db.is_room_dismissed(conn, "r77", "dave")
             db.add_room_member(conn, "r77", "dave")  # poll re-seed
-        assert "r77" not in {r["token"] for r in web_app._chat_list_rooms("dave")}
+        assert [(r["token"], r["archived"]) for r in web_app._chat_list_rooms("dave")] == [
+            ("r77", True)]
 
 
 class TestRemovalNamesWhatTheDeleteDoes:

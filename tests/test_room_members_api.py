@@ -210,6 +210,11 @@ async def _remove(client, cookies, room_id, user_id):
     )
 
 
+async def _archived(client, cookies, token):
+    rooms = (await client.get("/istota/api/chat/rooms", cookies=cookies)).json()["rooms"]
+    return next(r["archived"] for r in rooms if r["token"] == token)
+
+
 async def _room_ids(client, cookies):
     resp = await client.get("/istota/api/chat/rooms", cookies=cookies)
     return {r["token"]: r["id"] for r in resp.json()["rooms"]}
@@ -470,14 +475,14 @@ class TestACoMemberCannotDestroyTheRoom:
             # Hiding is not leaving: bob can still come back, so he is still
             # someone an answer in this room reaches.
             assert db.is_room_member(conn, room.token, "bob")
-        assert room.token in await _room_ids(client, alice)
-        assert room.token not in await _room_ids(client, bob)
+        assert await _archived(client, alice, room.token) is False
+        assert await _archived(client, bob, room.token) is True
         resp = await client.patch(
             f"/istota/api/chat/rooms/{bob_room}", json={"archived": False},
             cookies=bob, headers=ORIGIN,
         )
         assert resp.status_code == 200
-        assert room.token in await _room_ids(client, bob)
+        assert await _archived(client, bob, room.token) is False
 
 
 def _pending_task(db_path, user_id, token):

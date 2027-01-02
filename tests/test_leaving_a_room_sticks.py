@@ -433,18 +433,9 @@ class TestHidingAPromotedRoom:
             # Hidden, not left: they can still open it, so they stay a member.
             assert db.is_room_member(conn, token, "alice")
 
-        # `token` being absent from the listing proves nothing on its own: the
-        # old hard-delete path satisfies it too, by destroying the room. What
-        # distinguishes them is that the room still exists (above) and that the
-        # listing's replacement is a *different*, newly-minted default room —
-        # `ensure_default_web_chat_room` invents one because the user's registry
-        # is now empty — rather than the hidden token coming back.
+        # Archived, and no default room made beside it.
         listed = web_app._chat_list_rooms("alice")
-        assert token not in {r["token"] for r in listed}
-        assert [r["token"] for r in listed] != []
-        with db.get_db(db_path) as conn:
-            for room in listed:
-                assert db.get_room_binding(conn, room["token"], "talk") is None
+        assert [(r["token"], r["archived"]) for r in listed] == [(token, True)]
 
     def test_the_tombstone_survives_a_poll_re_registration(self, web_config, db_path):
         """The mechanism that brought the room back: the poll registers a Talk
@@ -465,7 +456,8 @@ class TestHidingAPromotedRoom:
             assert db.resolve_room_token(conn, "talk", "talkref1") == token
             # And even the membership re-seed cannot resurface it.
             db.add_room_member(conn, token, "alice")
-        assert token not in {r["token"] for r in web_app._chat_list_rooms("alice")}
+        assert [(r["token"], r["archived"]) for r in web_app._chat_list_rooms("alice")] == [
+            (token, True)]
 
     def test_archiving_a_promoted_room_writes_a_tombstone(self, web_config, db_path):
         from istota.webui import app as web_app
@@ -500,7 +492,8 @@ class TestHidingAPromotedRoom:
         with db.get_db(db_path) as conn:
             assert not db.is_room_dismissed(conn, token, "alice")
             assert db.is_room_member(conn, token, "alice")
-        assert token in {r["token"] for r in web_app._chat_list_rooms("alice")}
+        assert [(r["token"], r["archived"]) for r in web_app._chat_list_rooms("alice")] == [
+            (token, False)]
 
     def test_unarchiving_a_talk_origin_room_leaves_the_global_flag_alone(
         self, web_config, db_path

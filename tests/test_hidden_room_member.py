@@ -58,7 +58,9 @@ async def _hide(client, cookies, room_id, how):  # noqa: F811
 
 
 async def _tokens(client, cookies):  # noqa: F811
-    return {r["token"] for r in (await client.get(API, cookies=cookies)).json()["rooms"]}
+    """The rooms of the main list. The listing carries the archived ones too."""
+    rooms = (await client.get(API, cookies=cookies)).json()["rooms"]
+    return {r["token"] for r in rooms if not r["archived"]}
 
 
 @pytest.mark.parametrize("how", ["archive", "delete"])
@@ -208,10 +210,14 @@ async def test_archiving_is_for_the_one_who_archives(client, db_path, config, ki
         assert db.is_room_dismissed(conn, token, who)
         assert db.get_web_chat_room(conn, mine).archived
         assert db.is_room_member(conn, token, who)
-    assert token not in await _tokens(client, me)
+        conn.execute("UPDATE room_dismissals SET dismissed_at = '2026-12-03 09:30:00'")
+    listed = await _listed(client, me, token)
+    assert (listed["id"], listed["archived"]) == (mine, True)
+    assert listed["archived_at"] == "2026-12-03T09:30:00Z"
     if other is not None:
         theirs = await _login(client, other)
-        assert (await _listed(client, theirs, token))["archived"] is False
+        listed = await _listed(client, theirs, token)
+        assert (listed["archived"], listed["archived_at"]) == (False, None)
         with db.get_db(db_path) as conn:
             assert not db.is_room_dismissed(conn, token, other)
 
@@ -224,6 +230,9 @@ async def test_the_answer_to_an_archive_carries_the_new_state(client, db_path, c
         resp = await client.patch(f"{API}/{mine}", json={"archived": archived},
                                   cookies=alice, headers=ORIGIN)
         assert resp.json()["archived"] is archived
+        listed = await _listed(client, alice, room.token)
+        assert resp.json()["archived_at"] == listed["archived_at"]
+        assert bool(listed["archived_at"]) is archived
     assert room.token in await _tokens(client, alice)
 
 

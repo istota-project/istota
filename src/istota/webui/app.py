@@ -7229,8 +7229,11 @@ def _room_snapshot(username: str) -> dict[str, dict]:
         talk_refs = db.talk_refs_for_member(conn, username)
         phone_bindings = db.phone_bindings_for_member(conn, username)
         email_threads = db.email_thread_tokens_for_member(conn, username)
+        archives = db.archived_rooms_for_member(conn, username)
         out: dict[str, dict] = {}
-        for r in db.list_member_rooms(conn, username, include_archived=False):
+        # Archived rooms too, as in the listing: without them an archive would
+        # reach the other devices as the room being gone.
+        for r in db.list_member_rooms(conn, username, include_dismissed=True):
             handle = handles.get(r.token)
             if handle is None:
                 continue
@@ -7238,6 +7241,7 @@ def _room_snapshot(username: str) -> dict[str, dict]:
                 "id": handle.id,
                 "token": r.token,
                 "name": db.room_display_name(r, handle),
+                **_archive_fields(archives, r.token),
                 "origin": r.origin,
                 "talk_token": talk_refs.get(r.token),
                 "incognito": r.incognito,
@@ -10232,12 +10236,21 @@ def _room_phone_fields(reg, binding, *, email_thread: bool = False) -> dict:
             "phone_group": not private, "email_thread": False}
 
 
-def _room_to_dict(room) -> dict:
+def _archive_fields(archives: dict[str, str], token: str) -> dict:
+    """Whether the viewer archived the room, and when. ``archives`` is
+    `db.archived_rooms_for_member`'s answer for them."""
+    return {
+        "archived": token in archives,
+        "archived_at": _iso_utc(archives.get(token)),
+    }
+
+
+def _room_to_dict(room, archives: dict[str, str]) -> dict:
     return {
         "id": room.id,
         "token": room.token,
         "name": room.name,
-        "archived": room.archived,
+        **_archive_fields(archives, room.token),
         # Per-user sidebar tint (ISSUE-433). Off the handle, not the registry:
         # a shared room has one registry row and one handle per member, and the
         # colour is the member's rather than the room's.
@@ -10577,10 +10590,11 @@ def _room_model_status(brain_config, model: str, username: str, provider: str | 
 
 
 def _chat_list_rooms(username: str) -> list[dict]:
-    """The user's non-archived rooms from the unified registry — both web- and
-    Talk-origin. A Talk room the bot joined surfaces here automatically (it was
-    lazily registered on its first inbound message). Each registry room is given
-    a ``web_chat_rooms`` handle (the frontend's integer room id) and a ``web``
+    """The user's rooms from the unified registry, whatever surface they are on.
+    The ones they archived are in it too, marked (`_archive_fields`) and with no
+    counts, since the client finds every room by looking in this list. A Talk
+    room the bot joined surfaces here automatically (it was lazily registered on
+    its first inbound message). Each registry room is given a ``web_chat_rooms`` handle (the frontend's integer room id) and a ``web``
     binding on first listing — that handle/binding *is* the room's web presence.
     Each entry carries ``origin`` so the UI can badge Talk rooms and gate the
     promote action, and ``last_activity`` so the sidebar can hold its
@@ -10594,11 +10608,13 @@ def _chat_list_rooms(username: str) -> list[dict]:
         # mints a handle for every registry room anyway, so asking for a
         # default first is what produced a second `general` beside the Talk one
         # on a user's first web visit (ISSUE-342): the helper counted handles,
-        # and a Talk room's handle does not exist until this runs.
-        registry = db.list_member_rooms(conn, username, include_archived=False)
+        # and a Talk room's handle does not exist until this runs. An archived
+        # room counts as having one, or archiving the last room would mint a
+        # new `general` on the next poll.
+        registry = db.list_member_rooms(conn, username, include_dismissed=True)
         if not registry:
             db.ensure_default_web_chat_room(conn, username)
-            registry = db.list_member_rooms(conn, username, include_archived=False)
+            registry = db.list_member_rooms(conn, username, include_dismissed=True)
         # One query for the whole listing rather than a binding lookup per
         # room. `talk_token` is what tells the client a *promoted* room is on
         # Talk — `origin` stays `web` for one by design, so without this key the
@@ -10608,20 +10624,15 @@ def _chat_list_rooms(username: str) -> list[dict]:
         phone_bindings = db.phone_bindings_for_member(conn, username)
         email_threads = db.email_thread_tokens_for_member(conn, username)
         noted = _noted_room_tokens(conn, username)
+        archives = db.archived_rooms_for_member(conn, username)
         starred_counts = db.count_starred_messages_by_room(conn, username)
         out: list[dict] = []
         for r in registry:
             handle = db.ensure_web_chat_handle(
                 conn, username, r.token, r.name or "Talk room",
             )
-            # Membership says this room is visible to the user, so a leftover
-            # per-user archived flag (set when they previously hid the room, then
-            # were re-added by a new inbound) is stale — clear it so the payload
-            # doesn't report a shown room as archived (ISSUE-134).
-            if handle.archived:
-                handle = db.update_web_chat_room(conn, handle.id, archived=False) or handle
             db.add_room_binding(conn, r.token, "web", r.token)
-            d = _room_to_dict(handle)
+            d = _room_to_dict(handle, archives)
             d["name"] = db.room_display_name(r, handle)
             d["origin"] = r.origin
             d["talk_token"] = talk_refs.get(r.token)
@@ -10647,17 +10658,19 @@ def _chat_list_rooms(username: str) -> list[dict]:
             # Unread badge. Seed the web read cursor on first surface so a
             # pre-existing backlog doesn't read as unread, then count messages
             # past it. Per-room try/except so one bad count can't abort the
-            # whole listing.
-            try:
-                db.initialize_room_read_state(conn, r.token, "web", username)
-                d["unread_count"] = db.count_unread_messages(
-                    conn, r.token, "web", username,
-                )
-            except Exception:
-                logger.warning(
-                    "unread count failed for room %s", r.token, exc_info=True,
-                )
-                d["unread_count"] = 0
+            # whole listing. An archived room counts none, and `starred_counts`
+            # leaves it out already.
+            d["unread_count"] = 0
+            if not d["archived"]:
+                try:
+                    db.initialize_room_read_state(conn, r.token, "web", username)
+                    d["unread_count"] = db.count_unread_messages(
+                        conn, r.token, "web", username,
+                    )
+                except Exception:
+                    logger.warning(
+                        "unread count failed for room %s", r.token, exc_info=True,
+                    )
             out.append(d)
     return out
 
@@ -10679,7 +10692,7 @@ def _chat_create_room(username: str, name: str, *, incognito: bool = False) -> d
     from istota import db
     with db.get_db(_config.db_path) as conn:
         room = db.create_web_chat_room(conn, username, name, incognito=incognito)
-    d = _room_to_dict(room)
+    d = _room_to_dict(room, {})
     d["incognito"] = incognito
     d["removal"] = "delete"
     # Nothing has been said in it yet, so its activity stamp is its birth — but
@@ -11206,7 +11219,7 @@ def _chat_update_room(
                 updated = db.get_web_chat_room(conn, room_id)
         if updated is None:
             return None
-        d = _room_to_dict(updated)
+        d = _room_to_dict(updated, db.archived_rooms_for_member(conn, username))
         reg = db.get_room(conn, updated.token)
         # Registry first, for the reason `_promoted_room_dict` gives: the client
         # spreads this response over its room record, so a colour-only or
@@ -12421,7 +12434,8 @@ def _promoted_room_dict(room_id: int, token: str, talk_token: str) -> dict | Non
         if handle is None:
             return None
         removal = _room_removal(conn, reg, token, handle.user_id)
-    d = _room_to_dict(handle)
+        archives = db.archived_rooms_for_member(conn, handle.user_id)
+    d = _room_to_dict(handle, archives)
     # Opening a room in Talk turns its delete into a hide.
     d["removal"] = removal
     if reg is not None:
@@ -20058,7 +20072,9 @@ def _validate_grant_payload(conn, username: str, payload) -> dict:
         raise LocalCredentialError("access", "access must be an object")
     if payload.keys() - _GRANT_FIELDS:
         raise LocalCredentialError("access", "unknown credential grant field")
-    member_rooms = {room.token for room in db.list_member_rooms(conn, username)}
+    # A grant follows membership, so an archived room is one of them.
+    member_rooms = {room.token for room in db.list_member_rooms(
+        conn, username, include_dismissed=True)}
     requested_rooms = payload.get("rooms", [])
     if (not isinstance(requested_rooms, list)
             or any(not isinstance(r, str) or r not in member_rooms for r in requested_rooms)):
@@ -20101,7 +20117,7 @@ def _credential_settings(username: str, action="list", name="", payload=None):
             grants.revoke_grant(conn, username, name)
             return {"ok": True}
         rooms = [{"token": room.token, "name": room.name or room.token}
-                 for room in db.list_member_rooms(conn, username)]
+                 for room in db.list_member_rooms(conn, username, include_dismissed=True)]
         if action == "save":
             try:
                 payload = _validate_grant_payload(conn, username, payload)
@@ -22530,11 +22546,9 @@ def _user_web_rooms(user_id: str) -> list[dict]:
     **This narrows the list toward the sidebar's without making the two equal,
     and the residue matters to one caller.** The sidebar is registry-driven and
     mints what it needs as it goes; this is handle-driven for the ordering
-    reason below, so a member room with no handle yet, or one whose handle
-    carries a stale `archived` flag that `_chat_list_rooms` would clear on its
-    next listing, is visible there and absent here. Both deliver perfectly well.
-    So absence from this list is not evidence of anything, which is why the
-    `(unavailable)` mark in the settings page is driven by
+    reason below, so a member room with no handle yet is visible there and
+    absent here, and delivers perfectly well. So absence from this list is not
+    evidence of anything, which is why the `(unavailable)` mark in the settings page is driven by
     `_unavailable_web_room_pins` rather than by a token failing to appear here.
 
     The loop runs over handles rather than `db.list_member_rooms` because the
@@ -22586,13 +22600,11 @@ def _unavailable_web_room_pins(user_id: str, descriptors: list[str]) -> list[str
     room can be perfectly visible and perfectly deliverable and still be absent
     from the offered list: a Talk room whose owner has never opened `/chat` has
     no handle yet — `ensure_web_chat_handle`'s only callers are the sidebar
-    listing and `ensure_default_web_chat_room` — and a room whose handle carries
-    a stale `archived` flag is dropped by `list_web_chat_rooms` while
-    `_chat_list_rooms` clears that flag and lists it. The list also degrades to
+    listing and `ensure_default_web_chat_room`. The list also degrades to
     `[]` on any database error, since delivery routing has to render regardless.
-    So "not in the list" covers three states the client cannot tell apart, and
-    only one of them is a fault; a mark keyed on absence calls two working
-    routes broken, which is exactly the failure the Talk picker was spared.
+    So "not in the list" covers states the client cannot tell apart, and only
+    one of them is a fault; a mark keyed on absence calls a working route
+    broken, which is exactly the failure the Talk picker was spared.
 
     **Membership is the gate, and it is doing security work rather than
     filtering.** A token the user is not a member of gets no answer at all —

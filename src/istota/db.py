@@ -5281,9 +5281,9 @@ def visible_room(
     """``token``'s registry row when ``user_id`` can still open the room, else
     ``None``. Membership is the caller's question, not this one's.
 
-    The same three tests `list_member_rooms` — the sidebar's own query — applies
-    for a single token: the row exists (its `JOIN` on `rooms`), `archived = 0`,
-    and no `room_dismissals` tombstone. The first two are `_live_room`'s, shared
+    The same three tests `list_member_rooms` applies by default, for a single
+    token: the row exists (its `JOIN` on `rooms`), `archived = 0`, and no
+    `room_dismissals` tombstone. The first two are `_live_room`'s, shared
     with the configured pin; the dismissal is this predicate's own, and
     `_live_room`'s docstring says why it stays here rather than moving down.
     Two of the three have a live producer:
@@ -6175,6 +6175,21 @@ def is_room_dismissed(conn: sqlite3.Connection, room_token: str, user_id: str) -
         (room_token, user_id),
     ).fetchone()
     return row is not None
+
+
+def archived_rooms_for_member(
+    conn: sqlite3.Connection, user_id: str,
+) -> dict[str, str]:
+    """Canonical token -> when `user_id` archived the room, in SQLite's format.
+
+    Every dismissal of theirs, a room they have left included: the caller holds
+    the rooms, as with `talk_refs_for_member`.
+    """
+    rows = conn.execute(
+        "SELECT room_token, dismissed_at FROM room_dismissals WHERE user_id = ?",
+        (user_id,),
+    ).fetchall()
+    return {row["room_token"]: row["dismissed_at"] for row in rows}
 
 
 def set_room_archived_for(
@@ -7136,7 +7151,7 @@ def list_member_rooms(
     include_dismissed: bool = False,
 ) -> list[Room]:
     """Rooms `user_id` is a member of, **most recently active first**. This is
-    the visibility query for the web room list (ISSUE-134) — it replaces the
+    the query behind the web room list (ISSUE-134) — it replaces the
     single-owner `list_rooms`, so a shared Talk room surfaces for every
     participant — and it is also the order the sidebar renders in, so the room
     someone just spoke in is at the top.
@@ -7149,16 +7164,14 @@ def list_member_rooms(
     its own creation time, so a brand-new room still sorts above a stale one.
     Ties break on creation time, then token, so the order is total.
 
-    A room the user has hidden (`room_dismissals` tombstone) is excluded even
-    while they remain a member, which hiding leaves them.
-
-    `include_dismissed` lifts that last exclusion, and it exists for a caller
-    asking a different question from the sidebar's: **does a room of this name
-    already exist**, which the `nextcloud talk create` guard asks before it
-    refuses a duplicate (ISSUE-509). A hidden room is hidden, not gone — it
-    keeps its bindings and delivery into it still works — so answering "no" for
-    one is how the duplicate-room incident reproduces itself one user action
-    over. Every visibility caller wants the default."""
+    A room the user has archived (`room_dismissals` tombstone) is excluded even
+    while they remain a member, which archiving leaves them. `include_dismissed`
+    lifts that, for a caller that asks about membership or whether the room
+    exists rather than what is in the main list: the `nextcloud talk create`
+    guard against a duplicate (ISSUE-509), a credential grant's rooms, and the
+    web room list itself, which sends an archived room with a flag
+    (`archived_rooms_for_member`). A caller that counts, alerts or picks a room
+    to show wants the default."""
     sql = (
         "SELECT r.*, COALESCE(("
         "  SELECT msg.created_at FROM messages msg "
