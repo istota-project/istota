@@ -14,6 +14,9 @@ import html as html_module
 import re
 from dataclasses import dataclass, field
 
+from istota.reading.rows import BETWEEN_CELLS, INVISIBLE
+from istota.reading.sanitize import has_description
+
 _TOKEN_RE = re.compile(r"<(/?)([a-z][a-z0-9]*)([^>]*)>|[^<]+|<")
 _ATTRIBUTE_RE = re.compile(r'([a-z]+)="([^"]*)"')
 
@@ -25,9 +28,6 @@ _BLOCKS = _KEPT | _ROWS | {
     "p", "div", "h1", "h2", "h3", "h4", "h5", "h6", "dl", "dt", "dd", "figure",
     "figcaption", "details", "summary", "table", "thead", "tbody", "tfoot",
 }
-_BETWEEN_CELLS = " \u00b7 "
-# Drawn as nothing, as in `clean.py`.
-_INVISIBLE = "\u00ad\u034f\u200b\u200c\u200d\u2060\ufeff"
 
 
 @dataclass
@@ -74,18 +74,21 @@ def as_text_view(html: str, *, join_lines: bool = False) -> str:
             continue
         elif name == "img":
             alt = html_module.unescape(_attribute(token[3], "alt")).strip()
-            if any(character.isalpha() for character in alt):
+            if has_description(alt):
                 _add_text(view, html_module.escape(f"[{alt}]", quote=False))
         elif name == "br":
             if view.in_pre:
                 view.out.append("\n")
+            elif view.tables:
+                view.gap = view.gap or " "
             elif view.in_line:
                 view.breaks += 1
         elif name == "a":
             _end_link(view)
             view.link = f"<a{token[3]}>" if ' href="' in token[3] else ""
         elif name in _CELLS:
-            view.gap = _BETWEEN_CELLS
+            # The first one of a row starts its line.
+            view.gap = "" if view.breaks else BETWEEN_CELLS
         elif name == "hr" or name in _BLOCKS:
             _add_block(view, name, is_end=bool(token[1]), attributes=token[3])
     _end_line(view)
@@ -110,10 +113,14 @@ def _add_block(view: _View, name: str, *, is_end: bool, attributes: str) -> None
     if name == "table":
         view.tables += -1 if is_end else 1
     if max(was_in, view.tables) > 1:
-        view.gap = _BETWEEN_CELLS
+        view.gap = BETWEEN_CELLS
         return
     if name == "div" and view.join_lines:
         _end_div_line(view, "close" if is_end else "open")
+    elif name == "tr" and view.in_line and was_in:
+        # The rows are the lines of one paragraph.
+        _end_link(view)
+        view.gap, view.breaks = "", 1
     else:
         _end_line(view)
     if name == "hr":
@@ -153,7 +160,7 @@ def _dir(direction: str) -> str:
 
 
 def _add_text(view: _View, text: str) -> None:
-    is_blank = not html_module.unescape(text).strip().strip(_INVISIBLE)
+    is_blank = not html_module.unescape(text).strip().strip(INVISIBLE)
     if is_blank and not view.in_pre:
         if view.in_line and not view.gap and not view.breaks:
             view.out.append(text)

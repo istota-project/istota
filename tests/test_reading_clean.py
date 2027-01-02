@@ -2,6 +2,7 @@
 `render.py`). Without a profile a case is about a newsletter."""
 
 import ast
+import re
 import time
 from pathlib import Path
 
@@ -523,18 +524,19 @@ class TestWebVersion:
 
 class TestTables:
     def test_layout_becomes_blocks(self):
+        one, two = "a column of words " * 8 + "one", "a column of words " * 8 + "two"
         out = _html(
-            "<table><tbody><tr><td><p>one</p></td><td><p>two</p></td></tr>"
-            "<tr><td><p>three</p></td><td><p>four</p></td></tr></tbody></table>"
+            f"<table><tbody><tr><td><p>{one}</p></td><td><p>{two}</p></td></tr>"
+            "<tr><td><p>three</p></td></tr></tbody></table>"
         )
         assert out == (
-            "<div><div><div><p>one</p></div><div><p>two</p></div></div>"
-            "<div><div><p>three</p></div><div><p>four</p></div></div></div>"
+            f"<div><div><div><p>{one}</p></div><div><p>{two}</p></div></div>"
+            "<div><div><p>three</p></div></div></div>"
         )
 
     @pytest.mark.parametrize("table", [
-        "<table><tr><th>a</th></tr><tr><td><p>b</p></td></tr></table>",
-        "<table><caption>c</caption><tr><td>b</td></tr></table>",
+        "<table><tr><th>a</th><th>b</th></tr><tr><td><p>c</p></td><td>d</td></tr></table>",
+        "<table><caption>c</caption><tr><td>a</td><td>b</td></tr><tr><td>c</td><td>d</td></tr></table>",
         "<table><tbody><tr><td>a</td><td><b>b</b></td></tr><tr><td>c</td><td>d</td></tr></tbody></table>",
     ])
     def test_a_data_table_is_kept(self, table):
@@ -543,13 +545,14 @@ class TestTables:
     @pytest.mark.parametrize("table", [
         "<table><tr><td>a</td><td>b</td></tr></table>",
         "<table><tr><td>a</td></tr><tr><td>b</td></tr></table>",
+        "<table><tr><th>a</th></tr><tr><td>b</td></tr></table>",
         "<table><tr><td>a</td><td>b</td></tr><tr hidden><td>c</td><td>d</td></tr></table>",
     ])
     def test_one_row_or_one_column_is_layout(self, table):
         assert "<table" not in _html(table) and "<td" not in _html(table)
 
     def test_a_data_table_inside_layout(self):
-        data = "<table><tr><th>a</th></tr><tr><td>b</td></tr></table>"
+        data = "<table><tr><th>a</th><th>b</th></tr><tr><td>c</td><td>d</td></tr></table>"
         assert _html(f"<table><tr><td>{data}</td></tr></table>") == (
             f"<div><div><div>{data}</div></div></div>"
         )
@@ -560,6 +563,127 @@ class TestTables:
             '<tr><td><a href="https://click.example.net/1">Unsubscribe</a></td><td>2</td></tr></table>'
         )
         assert out.count("<td></td>") == 2
+
+    def test_a_table_with_a_table_in_it_is_layout_whatever_its_cells_are(self):
+        out = _html(
+            "<table><tr><th>x</th><th></th></tr><tr><th><table><tr><th><p>words</p></th></tr></table>"
+            "</th><th>y</th></tr></table>"
+        )
+        assert "<t" not in out
+
+
+def _rows(*rows, cell="td"):
+    return "".join(
+        "<tr>" + "".join(f"<{cell}>{c}</{cell}>" for c in cells) + "</tr>" for cells in rows
+    )
+
+
+class TestRowsOfLayout:
+    """What stood side by side in a layout table."""
+
+    TOTALS = (
+        "<table><tr><td>Total</td><td>12.50</td></tr><tr><td>Paid</td><td>10.00</td></tr></table>"
+    )
+
+    def _tables(self, html, profile=LETTER):
+        out = clean_mail(html, None, own_address="", profile=profile).html
+        return re.sub(r"</?div>|\s+(?=<)|(?<=>)\s+", "", out)
+
+    @pytest.mark.parametrize("profile", [LETTER, NEWSLETTER])
+    @pytest.mark.parametrize("html", [
+        # Each row in a table of its own, with gaps and columns of space.
+        "<table><tr><td><table>{one}</table><table><tr><td height=9>&nbsp;</td></tr></table>"
+        "<table>{two}</table></td></tr></table>",
+        # Each value in a table of its own.
+        "<table><tr><td>\u00a0</td><td><table><tr><td><span>Total</span></td></tr></table></td>"
+        "<td>&nbsp;</td><td><table><tr><td> </td><td>12.50</td></tr></table></td></tr>"
+        "<tr><td></td><td><p>Paid</p></td><td></td><td><div>10.00</div></td></tr></table>",
+        "<table>{one}<tr><td colspan=2><img src='https://x.test/open.gif' width=1 height=1></td></tr>{two}"
+        "<tr><td><table><tr><td></td></tr></table></td></tr></table>",
+        # A label without its value, and the rows of a <th> layout.
+        "<table><tr><th><table>{one}{two}</table></th></tr></table>",
+    ])
+    def test_short_rows_are_one_table(self, html, profile):
+        one, two = _rows(["Total", "12.50"]), _rows(["Paid", "10.00"])
+        html = html.replace("{one}", one).replace("{two}", two)
+        found = self._tables(html, profile).replace("<span>", "").replace("</span>", "")
+        assert found == self.TOTALS
+
+    def test_an_empty_value_keeps_its_row(self):
+        out = self._tables("<table><tr><td><table></table>" + "<table>" + _rows(
+            ["<p>Old</p>", "<p>a</p>"], ["<p>New</p>", ""], ["<p>By</p>", "<p>b</p>"],
+        ) + "</table></td></tr></table>")
+        assert out == (
+            "<table><tr><td>Old</td><td>a</td></tr><tr><td>New</td><td></td></tr>"
+            "<tr><td>By</td><td>b</td></tr></table>"
+        )
+
+    def test_a_cell_of_short_lines(self):
+        rows = _rows(["<p>Visits</p>", "<p>Time</p>"], ["<p>12K</p><p>-10%</p>", "59s<br>+4%"])
+        assert self._tables(f"<table>{rows}</table>") == (
+            "<table><tr><td>Visits</td><td>Time</td></tr>"
+            "<tr><td>12K<br>-10%</td><td>59s<br>+4%</td></tr></table>"
+        )
+
+    def test_one_row_is_a_line(self):
+        row = '<tr><td>Sum</td><td> </td><td><a href="https://x.test/">12.50</a></td></tr>'
+        out = clean_mail(f"<p>a</p><table>{row}</table>", None, own_address="", profile=LETTER).html
+        assert out.replace("<div>", "").replace("</div>", "") == '<p>a</p><p>Sum \u00b7 <a href="https://x.test/">12.50</a></p>'
+
+    @pytest.mark.parametrize("cell", [
+        "<h2>Tides</h2>", '<img src="https://x.test/a.jpg">', "<ul><li>a</li></ul>", "word " * 30,
+        "<p>A headline of some length</p><p>and a remark that goes on below it for a while</p>",
+        "<p>a</p><p>b</p><p>c</p><p>d</p>",
+    ])
+    def test_a_column_of_content_stays_blocks(self, cell):
+        out = self._tables(f"<table>{_rows([cell, '<p>b</p>'], [cell, '<p>c</p>'])}</table>")
+        assert "<table" not in out and " \u00b7 " not in out
+
+    def test_rows_with_words_between_them_are_lines(self):
+        row = "<table>" + _rows(["a", "b"]) + "</table>"
+        assert self._tables(f"{row}words{row}") == "<p>a \u00b7 b</p>words<p>a \u00b7 b</p>"
+        # Nor across the edge of what holds only one of them.
+        out = self._tables(f"<blockquote>{row}</blockquote>{row}")
+        assert out == "<blockquote><p>a \u00b7 b</p></blockquote><p>a \u00b7 b</p>"
+
+    def test_the_tags_stay_paired(self):
+        row = "<table>" + _rows(["a", "b"]) + "</table>"
+        for html in (f"<div>{row}</div>{row}", f"{row}<div>{row}", f"<div><div>{row}</div></div><div>{row}{row}"):
+            out = clean_mail(html, None, own_address="", profile=LETTER).html
+            assert sanitize_html(out).replace("<tbody>", "").replace("</tbody>", "") == out
+
+    def test_a_cell_keeps_its_direction(self):
+        rows = '<tr><td dir="rtl">a</td><td>b</td></tr><tr><td>c</td><td>d</td></tr>'
+        out = self._tables(f"<table><tr><td><table></table></td></tr>{rows}</table>")
+        assert '<td dir="rtl">a</td>' in out
+
+    def test_a_post_is_left_alone(self):
+        out = self._tables("<table>" + _rows(["a", "b"]) + "</table>", POST)
+        assert out == "ab"
+
+    @pytest.mark.parametrize("padding, tag", [
+        ("padding:12px 0", "p"), ("padding-top: 8px", "p"), ("padding:0 20px", "div"), ("padding:2px", "div"),
+    ])
+    def test_a_cell_the_sender_set_apart_is_a_paragraph(self, padding, tag):
+        """The cells of a signature are not, and stay lines."""
+        html = f'<table><tr><td style="{padding}">a</td></tr></table>'
+        assert f"<{tag}>a</{tag}>" in clean_mail(html, None, own_address="", profile=LETTER).html
+
+
+class TestGaps:
+    @pytest.mark.parametrize("html, expected", [
+        ("<p>a</p><br><p>b</p>", "<p>a</p><p>b</p>"),
+        ("<div>a<br><br></div><p>b</p>", "<div>a</div><p>b</p>"),
+        ("a<br><br><br><br>b", "a<br><br>b"),
+        ("<pre>a<br><br><br><br>b</pre>", "<pre>a<br><br><br><br>b</pre>"),
+        ("<div>a</div><div><div><br></div><div><div><br></div>b</div></div>",
+         "<div>a</div><div><div><br></div><div>b</div></div>"),
+    ])
+    def test_one_blank_line_at_most_and_none_beside_a_block_with_a_gap(self, html, expected):
+        assert clean_mail(html, None, own_address="", profile=LETTER).html == expected
+
+    def test_a_post_keeps_its_own(self):
+        assert _render("<p>a</p><br><p>b</p>", profile=POST).html == "<p>a</p><br><p>b</p>"
 
 
 class TestOwnAddress:
@@ -756,7 +880,7 @@ class TestPost:
             "<tr><td><p>three</p></td><td><p>four</p></td></tr></tbody></table>"
         )
         assert _render(html, profile=POST).html == html
-        assert "<table" not in _render(html, profile=LETTER).html
+        assert "<p>" not in _render(html, profile=LETTER).html
 
     @pytest.mark.parametrize("table", [
         "<table role=Presentation><tr><td>a</td><td>b</td></tr><tr><td>c</td><td>d</td></tr></table>",
@@ -923,6 +1047,11 @@ class TestHostileInput:
         _filled("0", head='<p style="opacity:', tail='!">x</p>'),
         _filled("view-", head='<p><a href="', tail='">x</a></p>'),
         _filled("view ", head="<a href=x>", tail="</a>"),
+        # A row is read ahead for its cells, and the next ones for a table.
+        "<table>" + "<tr><td>a</td><td>b</td></tr>" * 16_000,
+        ("<table><tr><td>a</td><td>" * 60 + "</td></tr></table>" * 60) * 200,
+        ("<table><tr><td></td><td>" * 60 + "a" + "</td></tr></table>" * 60) * 200,
+        "<table><tr><td>a</td><td>b</td></tr></table></div>" * 9_000,
     ], ids=lambda html: html[:12] + "..." + html[-8:])
     def test_time_grows_with_the_size_only(self, html):
         for profile in (NEWSLETTER, POST, LETTER):

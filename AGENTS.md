@@ -358,6 +358,7 @@ src/istota/
 │   ├── render.py         # The one way in: `render(Body, Options)`, cleaned by a profile and sanitized
 │   ├── profiles.py       # What a post, a newsletter and a letter each get
 │   ├── clean.py          # The structure: hidden text, tracking pixels, layout tables; decides nothing about safety
+│   ├── rows.py           # Short rows of a mail's layout tables put back together, as a table or a line
 │   ├── blocks.py, publishers/  # A newsletter publisher's own parts taken out → feeds.md
 │   ├── sanitize.py       # The allowlist every body ends in, and who decides its pictures
 │   ├── plain.py          # A letter's plain text: quotes, links, `format=flowed`

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import html as html_module
 import re
+from dataclasses import dataclass
 from functools import lru_cache
 
 from istota.lib.html_clean import HAS_NH3 as _HAS_NH3
@@ -188,11 +189,62 @@ def _clean(html: str, keep_cid: bool = False) -> str:
 
 def map_pictures(html: str, image_url: ImageUrl) -> tuple[str, int]:
     """A sanitized body with its pictures' addresses replaced, and how many are
-    blocked, as ``html_clean.map_images``. Needs nh3."""
-    return map_images(
+    blocked, as ``html_clean.map_images``. A blocked one that has no description
+    to show in its place is taken out, with whatever held nothing else. Needs nh3."""
+    mapped, blocked = map_images(
         html, image_url,
         tags=ALLOWED_TAGS, attributes=ALLOWED_ATTRS, url_schemes=ALLOWED_PROTOCOLS,
     )
+    return _without_unnamed_pictures(mapped) if blocked else mapped, blocked
+
+
+_ALT_RE = re.compile(r' alt="([^"]*)"')
+
+
+def has_description(alt: str) -> bool:
+    """Whether ``alt`` says something. Dots and numbers stand for a picture as
+    little as an empty one."""
+    return any(character.isalpha() for character in html_module.unescape(alt))
+
+
+_PIECE_RE = re.compile(r"<(/?)([a-z][a-z0-9]*)[^>]*>|[^<]+|<")
+_VOID = frozenset({"br", "hr", "img", "source"})
+_KEPT_EMPTY = frozenset({"table", "thead", "tbody", "tfoot", "tr", "td", "th"})
+
+
+@dataclass
+class _Opened:
+    place: int
+    is_filled: bool
+    held_picture: bool = False
+
+
+def _without_unnamed_pictures(html: str) -> str:
+    """Works on nh3's output, in which every tag is closed and ``<`` stands in no
+    text and no value."""
+    out: list[str] = []
+    opened = [_Opened(0, True)]
+    for piece in _PIECE_RE.finditer(html):
+        name = piece[2]
+        out.append(piece[0])
+        if name == "img" and ' src="' not in piece[0]:
+            alt = _ALT_RE.search(piece[0])
+            if not alt or not has_description(alt[1]):
+                out.pop()
+                opened[-1].held_picture = True
+                continue
+        if name is None or name in _VOID:
+            opened[-1].is_filled = opened[-1].is_filled or bool(name or piece[0].strip())
+        elif not piece[1]:
+            opened.append(_Opened(len(out) - 1, name in _KEPT_EMPTY))
+        elif len(opened) > 1:
+            closed = opened.pop()
+            if closed.held_picture and not closed.is_filled:
+                out[closed.place] = out[-1] = ""
+                opened[-1].held_picture = True
+            else:
+                opened[-1].is_filled = True
+    return "".join(out)
 
 
 _TEXT_VIEW_TAGS = ["a", "br", "p", "blockquote", "pre", "ul", "ol", "li", "hr"]
