@@ -1,5 +1,5 @@
 /**
- * Settings > Email, Sending mail: the user's own outbound approval level (the
+ * Settings > Email, When Istota asks you, Sending mail: the user's own outbound approval level (the
  * mail-outbound-setting spec, Stage 2). The levels on offer come from the
  * payload, which leaves out anything below the server's floor; the choice is
  * saved as `outbound_approval` through the profile PUT, alone in the patch.
@@ -72,7 +72,6 @@ vi.mock('$lib/platform/native', () => ({
 import EmailPage from './+page.svelte';
 import SettingsLayout from '../+layout.svelte';
 import Harness from '$lib/currentUserHarness.test.svelte';
-import { selectName } from '$lib/test/select';
 
 const person: User = {
   username: 'alice',
@@ -92,7 +91,7 @@ const person: User = {
   },
 };
 
-const DEFAULT_LABEL = 'Use the default for this server (Ask me, except for people I trust)';
+const DEFAULT_LABEL = 'Default (Ask me, except for people I trust)';
 const THREADS_LABEL = "Ask me, except for people I trust and threads I'm part of";
 
 async function mount() {
@@ -101,7 +100,7 @@ async function mount() {
 }
 
 function trigger() {
-  return screen.getByRole('button', { name: selectName('Approval') });
+  return screen.getByRole('button', { name: /^Sending mail/ });
 }
 
 async function open() {
@@ -124,10 +123,10 @@ beforeEach(() => {
   current.profile = profile();
 });
 
-describe('the Sending mail card', () => {
+describe('the Sending mail field', () => {
   it('shows the server default when nothing is chosen, naming what it resolves to', async () => {
     await mount();
-    expect(await screen.findByRole('heading', { name: 'Sending mail' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'When Istota asks you' })).toBeInTheDocument();
     expect(trigger()).toHaveTextContent(DEFAULT_LABEL);
     // A floor of `off` binds nobody, so no floor line.
     expect(screen.queryByText(/This server requires at least/)).toBeNull();
@@ -145,7 +144,7 @@ describe('the Sending mail card', () => {
     ]) {
       expect(await screen.findByRole('option', { name })).toBeTruthy();
     }
-    expect(screen.getByText(/sends mail to anyone without asking you first/)).toBeInTheDocument();
+    expect(screen.getByText('All mail goes out at once, to anyone.')).toBeInTheDocument();
   });
 
   it("describes the thread level with the server's lapse in days", async () => {
@@ -153,9 +152,7 @@ describe('the Sending mail card', () => {
     await mount();
     await open();
     expect(await screen.findByRole('option', { name: THREADS_LABEL })).toBeTruthy();
-    expect(
-      screen.getByText(/goes back to approval after 14 days with no mail from Istota/),
-    ).toBeInTheDocument();
+    expect(screen.getByText(/for 14 days after Istota's last mail/)).toBeInTheDocument();
   });
 
   it('saves the thread level', async () => {
@@ -228,6 +225,6 @@ describe('the Sending mail card', () => {
   it('is not shown by a server that predates the setting', async () => {
     current.profile = profile({ outbound_approval_options: undefined });
     await mount();
-    expect(screen.queryByRole('heading', { name: 'Sending mail' })).toBeNull();
+    expect(screen.queryByRole('heading', { name: 'When Istota asks you' })).toBeNull();
   });
 });

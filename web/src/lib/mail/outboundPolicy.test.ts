@@ -5,6 +5,7 @@ import {
   OUTBOUND_POLICIES,
   policyDescription,
   policyLabel,
+  resolvePolicy,
 } from './outboundPolicy';
 
 describe('the outbound approval levels', () => {
@@ -32,15 +33,22 @@ describe('the outbound approval levels', () => {
 
   it('names the lapse only for the thread level, and only when it is known', () => {
     const base = policyDescription('outside_threads');
-    expect(base).toMatch(/On a thread, Istota can agree to a time/);
-    expect(base).not.toMatch(/goes back to approval/);
+    expect(base).toBe('Threads you started or approved.');
     expect(policyDescription('outside_threads', 30)).toBe(
-      `${base} A thread goes back to approval after 30 days with no mail from Istota to that person.`,
+      "Threads you started or approved, for 30 days after Istota's last mail.",
     );
-    expect(policyDescription('outside_threads', 1)).toMatch(/after 1 day with/);
-    expect(policyDescription('outside_threads', 0)).toBe(
-      `${base} A thread never goes back to approval on its own.`,
-    );
+    expect(policyDescription('outside_threads', 1)).toMatch(/for 1 day after/);
+    expect(policyDescription('outside_threads', 0)).toBe(base);
     expect(policyDescription('untrusted', 30)).toBe(policyDescription('untrusted'));
+  });
+
+  it.each([
+    ['', 'untrusted', 'off', 'untrusted'],
+    ['off', 'untrusted', 'off', 'off'],
+    ['off', 'untrusted', 'outside_threads', 'outside_threads'],
+    ['later', 'all', 'off', 'all'],
+    ['', 'later', 'later', 'untrusted'],
+  ])('resolves %j over the default %s and floor %s to %s', (stored, fallback, floor, level) => {
+    expect(resolvePolicy(stored, fallback, floor)).toBe(level);
   });
 });

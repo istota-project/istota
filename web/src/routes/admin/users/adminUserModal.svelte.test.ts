@@ -586,19 +586,19 @@ describe('the admin user editor', () => {
   it('sets answering unknown senders and moves the profile default with it', async () => {
     const { dialog } = await open();
     const answer = within(dialog).getByRole('button', {
-      name: /^Mail from people they don't know/,
+      name: /^First mail from someone new/,
     });
     const profileTrigger = () =>
-      within(dialog).getByRole('button', { name: /^Their profile on correspondents' turns/ });
-    expect(answer).toHaveTextContent('Deployment default (Ask me before answering)');
-    expect(profileTrigger()).toHaveTextContent('Default (Include my profile)');
+      within(dialog).getByRole('button', { name: /^What Istota remembers about them/ });
+    expect(answer).toHaveTextContent('Deployment default (Ask before reading it)');
+    expect(profileTrigger()).toHaveTextContent('Default (Use it to answer others)');
     await fireEvent.pointerDown(answer, { pointerType: 'mouse', button: 0 });
     await fireEvent.pointerUp(answer, { pointerType: 'mouse', button: 0 });
     await fireEvent.click(answer);
-    const on = await screen.findByRole('option', { name: 'Answer without asking' });
+    const on = await screen.findByRole('option', { name: 'Read it and write a reply' });
     await fireEvent.pointerUp(on, { pointerType: 'mouse', button: 0 });
     await fireEvent.click(on);
-    expect(profileTrigger()).toHaveTextContent('Default (Leave my profile out)');
+    expect(profileTrigger()).toHaveTextContent("Default (Don't use it to answer others)");
     await fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
     await waitFor(() =>
       expect(api.updateAdminUser).toHaveBeenCalledWith('bob', { answer_unknown_senders: 'on' }),
@@ -607,7 +607,7 @@ describe('the admin user editor', () => {
 
   it("sets the model a user's mail runs on, and shows a refusal beside it", async () => {
     const { dialog } = await open(detail({ profile: { ...detail().profile, mail_model: '' } }));
-    const model = within(dialog).getByRole('combobox', { name: /^Model for mail/ });
+    const model = within(dialog).getByRole('combobox', { name: /^Model for answering mail/ });
     await fireEvent.input(model, { target: { value: 'fast' } });
     api.updateAdminUser.mockRejectedValueOnce(
       new api.AdminUserWriteError('no model', ['mail_model']),
@@ -726,7 +726,7 @@ describe('the admin user editor', () => {
       d.options.confirmation_timeout_minutes = 45;
       const { dialog } = await open(d);
       expect(within(dialog).getByText(/dropped after 45 minutes/)).toBeTruthy();
-      await pick(dialog, "Mail from people they don't know", 'Answer without asking');
+      await pick(dialog, 'First mail from someone new', 'Read it and write a reply');
       expect(within(dialog).queryByText(/New senders wait/)).toBeNull();
     });
 
@@ -754,7 +754,7 @@ describe('the admin user editor', () => {
     d.options.correspondent_user_md = undefined;
     const { dialog } = await open(d);
     expect(
-      within(dialog).queryByRole('button', { name: /^Mail from people they don't know/ }),
+      within(dialog).queryByRole('button', { name: /^First mail from someone new/ }),
     ).toBeNull();
   });
 

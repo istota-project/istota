@@ -246,7 +246,7 @@ Mail that a user did not write runs as that user, with this reach. It holds for 
 
 | | |
 |---|---|
-| Loaded | The thread room's own notes, and the user's `USER.md` and skill additions, unless "Your profile on correspondents' turns" leaves them out. By default it does for a user who [answers people they don't know](#answering-people-the-user-does-not-know), and not for an [account nobody reads](#accounts-nobody-reads) |
+| Loaded | The thread room's own notes, and the user's `USER.md` and skill additions, unless "What Istota remembers about you" under Settings > Email leaves them out. By default it does for a user who [answers people they don't know](#answering-people-the-user-does-not-know), and not for an [account nobody reads](#accounts-nobody-reads) |
 | Not loaded | Memories, remembered facts, playbooks, pinned files, group notebooks |
 | Skills | `email`, for the reply only; `skills`, `transcribe`, `whisper`, `markets` |
 | Refused | Files, other skills, credentials, web search and web fetch, `CRON.md` and the other files in the workspace |

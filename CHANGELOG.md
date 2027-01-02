@@ -47,7 +47,7 @@ When a program in a chat cannot reach a site, you can ask for it there, and an a
 ### Changed
 
 - **The bot's own mail.** It carries the bot's name, and answers to what the bot writes for you come to you. The bot also sees who else a mail was sent to. ([335235fa8](https://github.com/istota-project/istota/commit/335235fa8), [32a810922](https://github.com/istota-project/istota/commit/32a810922), [f6b2eb44f](https://github.com/istota-project/istota/commit/f6b2eb44f))
-- **Mail settings have a page of their own,** Settings > Email. The choice for outgoing mail now says when Istota asks you, and what you chose stays as it was. ([eb160e2a3](https://github.com/istota-project/istota/commit/eb160e2a3), [0c9edf403](https://github.com/istota-project/istota/commit/0c9edf403))
+- **Mail settings have a page of their own,** Settings > Email. One card says when Istota asks you: before it reads the first mail from someone new, and before it sends mail. What you chose stays as it was. ([eb160e2a3](https://github.com/istota-project/istota/commit/eb160e2a3), [0c9edf403](https://github.com/istota-project/istota/commit/0c9edf403))
 - **Automatic replies start nothing.** An absence notice no longer makes the bot answer or ask you to approve it. ([52e4086b2](https://github.com/istota-project/istota/commit/52e4086b2))
 - **Approval requests stay in the conversation.** The card keeps the question and says how it ended and when, and the bell shows the same text. The buttons are now called Approve and Decline. ([7104a51c5](https://github.com/istota-project/istota/commit/7104a51c5), [13152264a](https://github.com/istota-project/istota/commit/13152264a), [ba374dbca](https://github.com/istota-project/istota/commit/ba374dbca))
 - **Facts stay current.** Tell the bot that a fact is wrong or over, and it replaces or ends it in the same turn. The nightly pass does the same from the day's conversations, and `USER.md` follows if its nightly update is on. ([adac27a41](https://github.com/istota-project/istota/commit/adac27a41))
@@ -80,6 +80,7 @@ When a program in a chat cannot reach a site, you can ask for it there, and an a
 - Quiet jobs that publish to a shared briefing block leave out the `ACTION:` marker, and an answer with `NO_ACTION:`, or a command that printed nothing, keeps the last version. ([9557a23a2](https://github.com/istota-project/istota/commit/9557a23a2))
 - Turning on a devbox in the Mac app's VM no longer stops Istota from starting. Istota starts first, then builds the devbox and starts it. If the build fails, the rest keeps running, and `istota-stack local-layers` tries again. ([ffb7d80c1](https://github.com/istota-project/istota/commit/ffb7d80c1))
 - Cloning and fetching from your connected Git account no longer stop with a 403 when there is much to ask for, such as a repository with many tags. Other programs in a task can also send gzip-compressed requests to a site that has one of your credentials.
+- On a phone, long choices in a dropdown no longer run into each other. ([47262a504](https://github.com/istota-project/istota/commit/47262a504))
 
 ## [0.60.0] - 2026-12-28
 

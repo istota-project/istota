@@ -3,7 +3,6 @@
   import { base } from '$app/paths';
   import { AuthError, getMailAccounts, type MailAccountsSettings } from '$lib/api';
   import {
-    Badge,
     Card,
     CopyField,
     Field,
@@ -17,18 +16,20 @@
   import { AliasesCard, MailAccountsCard, MailModelFields } from '$lib/components/settings';
   import { getCurrentUser } from '$lib/userContext';
   import { getUserSettings } from '$lib/settings/userSettingsContext';
-  import { isManaged, managedBadge, MANAGED_BADGE } from '$lib/settings/managed';
+  import { isManaged, managedBadge } from '$lib/settings/managed';
   import {
     belowFloor,
     isOutboundPolicy,
     policyDescription,
     policyLabel,
+    resolvePolicy,
   } from '$lib/mail/outboundPolicy';
   import {
     answersUnknownSenders,
     answerUnknownOptions,
     choiceValue,
     correspondentUserMdOptions,
+    firstMailOutcome,
     storedValue,
   } from '$lib/mail/correspondence';
 
@@ -53,14 +54,12 @@
     const values = stored && !offered.includes(stored) ? [...offered, stored] : offered;
     return values.map((value) => ({
       value: value || DEFAULT_POLICY,
-      label: value
-        ? policyLabel(value)
-        : `Use the default for this server (${policyLabel(mailDefault)})`,
+      label: value ? policyLabel(value) : `Default (${policyLabel(mailDefault)})`,
       description: isOutboundPolicy(value)
         ? policyDescription(value, profile?.thread_grant_idle_days)
-        : isOutboundPolicy(mailDefault) && !value
-          ? policyDescription(mailDefault, profile?.thread_grant_idle_days)
-          : 'Not a level this server knows, so the default applies.',
+        : value
+          ? 'Not a level this server knows, so the default applies.'
+          : undefined,
       disabled: !offered.includes(value),
     }));
   });
@@ -80,13 +79,16 @@
     ),
   );
   const unknownSenderOptions = $derived(
-    answerUnknownOptions(
-      profile?.answer_unknown_senders_default ?? false,
-      'Use the default for this server',
-    ),
+    answerUnknownOptions(profile?.answer_unknown_senders_default ?? false, 'Default'),
   );
   const profileOnTurnOptions = $derived(
-    correspondentUserMdOptions(!!profile?.unmonitored || !answeringUnknown, 'Use the default'),
+    correspondentUserMdOptions(!!profile?.unmonitored || !answeringUnknown, 'Default'),
+  );
+  const outcome = $derived(
+    firstMailOutcome(
+      answeringUnknown,
+      resolvePolicy(profile?.outbound_approval ?? '', mailDefault, mailFloor),
+    ),
   );
 
   // Connected mail accounts have their own switch, `[mail_accounts] enabled`:
@@ -163,47 +165,58 @@
   <AliasesCard />
 
   {#if profile}
+    <!-- Each half is absent on a server that predates it. -->
+    {@const reading = profile.answer_unknown_senders_default !== undefined}
+    {@const sending = !!profile.outbound_approval_options}
+    {#if reading || sending}
+      <Card title="When Istota asks you">
+        {#if reading}
+          <Field
+            label="First mail from someone new"
+            badge={managedBadge(profile, 'answer_unknown_senders')}
+            hint="Spam, bulk mail and mail over the limits is filed and listed for you once a day. Mail that needs you is passed on. You are still asked about mail that claims to be from you, flagged senders, and new people on an existing thread."
+          >
+            <Select
+              value={choiceValue(profile.answer_unknown_senders)}
+              options={unknownSenderOptions}
+              fullWidth
+              disabled={isManaged(profile, 'answer_unknown_senders')}
+              onValueChange={(v) => {
+                if (profile) profile.answer_unknown_senders = storedValue(v);
+              }}
+            />
+          </Field>
+        {/if}
+        {#if sending}
+          <Field
+            label="Sending mail"
+            badge={managedBadge(profile, 'outbound_approval')}
+            description={mailFloorLine}
+            hint="Replies and new mail alike. Mail to your own addresses never waits. Mail you are not asked about can also agree to a time, a price or a commitment."
+          >
+            <Select
+              value={profile.outbound_approval || DEFAULT_POLICY}
+              options={mailPolicyOptions}
+              fullWidth
+              disabled={isManaged(profile, 'outbound_approval')}
+              onValueChange={(v) => {
+                if (profile) profile.outbound_approval = v === DEFAULT_POLICY ? '' : v;
+              }}
+            />
+          </Field>
+        {/if}
+        {#if reading && sending}
+          <p class="caption" aria-live="polite">{outcome}</p>
+        {/if}
+      </Card>
+    {/if}
+
     <Card title="Mail from other people">
-      <!-- Absent on a server that predates the two settings. -->
-      {#if profile.answer_unknown_senders_default !== undefined}
-        <Field
-          label="Mail from people you don't know"
-          badge={managedBadge(profile, 'answer_unknown_senders')}
-          description="The first mail someone sends to your Istota address."
-          hint="Spam, bulk mail and mail over the limits is filed without an answer and listed for you once a day. Mail Istota should not answer alone is passed on to you. Mail that claims to be from you and mail from flagged senders is still held, and people added to an existing thread are still asked about. Replies follow your Sending mail setting, and a thread started this way is never treated as one you're part of."
-        >
-          <Select
-            value={choiceValue(profile.answer_unknown_senders)}
-            options={unknownSenderOptions}
-            fullWidth
-            disabled={isManaged(profile, 'answer_unknown_senders')}
-            onValueChange={(v) => {
-              if (profile) profile.answer_unknown_senders = storedValue(v);
-            }}
-          />
-        </Field>
-        <Field
-          label="Your profile on correspondents' turns"
-          badge={managedBadge(profile, 'correspondent_user_md')}
-          description="Whether Istota reads your USER.md and skill notes to answer someone else."
-          hint="This is for mail here and in scheduled jobs. Threads Istota started by answering someone you don't know always leave them out unless you choose Include."
-        >
-          <Select
-            value={choiceValue(profile.correspondent_user_md)}
-            options={profileOnTurnOptions}
-            fullWidth
-            disabled={isManaged(profile, 'correspondent_user_md')}
-            onValueChange={(v) => {
-              if (profile) profile.correspondent_user_md = storedValue(v);
-            }}
-          />
-        </Field>
-      {/if}
       <Field
         label="Trusted email senders"
         badge={managedBadge(profile, 'trusted_email_senders')}
-        description="Read without asking you. Separate with commas; *@example.com also works."
-        hint="Mail to them goes out without asking you too, unless you chose to be asked before every mail."
+        description="Separate with commas; *@example.com also works."
+        hint="Their mail is read without asking you. Mail to them goes out without asking you too, unless you chose to be asked before every mail."
       >
         <Input
           type="text"
@@ -232,39 +245,38 @@
           }}
         />
       </Field>
-    </Card>
-
-    <!-- Absent on a server that predates the user's own setting. -->
-    {#if profile.outbound_approval_options}
-      <Card title="Sending mail" description="Mail to your own addresses never waits for approval.">
-        {#snippet status()}
-          {#if isManaged(profile, 'outbound_approval')}<Badge size="sm">{MANAGED_BADGE}</Badge>{/if}
-        {/snippet}
-        <Field label="Approval" description={mailFloorLine}>
+      {#if reading}
+        <Field
+          label="What Istota remembers about you"
+          badge={managedBadge(profile, 'correspondent_user_md')}
+          description="If used, a sender can ask for anything in it."
+          hint="Your USER.md and your additions to skills, for mail that other people wrote, in scheduled jobs too. Threads Istota started by answering someone new leave them out unless you choose to use them."
+        >
           <Select
-            value={profile.outbound_approval || DEFAULT_POLICY}
-            options={mailPolicyOptions}
+            value={choiceValue(profile.correspondent_user_md)}
+            options={profileOnTurnOptions}
             fullWidth
-            disabled={isManaged(profile, 'outbound_approval')}
+            disabled={isManaged(profile, 'correspondent_user_md')}
             onValueChange={(v) => {
-              if (profile) profile.outbound_approval = v === DEFAULT_POLICY ? '' : v;
+              if (profile) profile.correspondent_user_md = storedValue(v);
             }}
           />
         </Field>
-      </Card>
-    {/if}
+      {/if}
+    </Card>
   {/if}
 
   <!-- Absent on a server that predates the setting. -->
   {#if profile?.mail_model !== undefined}
     <Card
-      title="Model for mail"
-      description="Used for all your mail. A thread with a model of its own keeps it."
+      title="Model for answering mail"
+      description="For mail sent to your Istota address, by you or anyone else. Chats and scheduled jobs are not affected."
     >
       <MailModelFields
         value={profile.mail_model}
         stored={settings.savedProfile?.mail_model ?? ''}
         badge={managedBadge(profile, 'mail_model')}
+        hint="A thread with a model of its own keeps it."
         disabled={isManaged(profile, 'mail_model')}
         onChange={(next) => {
           if (profile) profile.mail_model = next;

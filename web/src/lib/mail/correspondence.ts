@@ -5,18 +5,20 @@
  * One table, so the two pages never word a choice apart.
  */
 import type { SelectOption } from '@minot/ui';
+import type { OutboundPolicy } from './outboundPolicy';
 
 /** bits-ui's "nothing picked" is `''`, so unset gets a key of its own. */
 export const DEFAULT_CHOICE = 'default';
 
+/** Reading and writing only: whether the reply goes out is the outbound level's. */
 export const ANSWER_UNKNOWN_LABELS = {
-  off: 'Ask me before answering',
-  on: 'Answer without asking',
+  off: 'Ask before reading it',
+  on: 'Read it and write a reply',
 } as const;
 
 export const CORRESPONDENT_USER_MD_LABELS = {
-  on: 'Include my profile',
-  off: 'Leave my profile out',
+  on: 'Use it to answer others',
+  off: "Don't use it to answer others",
 } as const;
 
 function chosen(value: string | undefined): 'on' | 'off' | '' {
@@ -30,6 +32,19 @@ export function answersUnknownSenders(
 ): boolean {
   const value = chosen(stored);
   return value ? value === 'on' : installDefault;
+}
+
+/** What the reading and the sending choice together do with a stranger's first mail. */
+export function firstMailOutcome(readsUnasked: boolean, sending: OutboundPolicy): string {
+  if (readsUnasked) {
+    return sending === 'off'
+      ? 'Someone new gets an answer without you being asked.'
+      : 'Istota reads mail from someone new and writes a reply, which waits for your approval.';
+  }
+  // A yes to the mail also clears its sender on that thread under `outside_threads`.
+  return sending === 'off' || sending === 'outside_threads'
+    ? 'You are asked once about mail from someone new. After your yes, the reply goes out.'
+    : 'You are asked twice about mail from someone new: before Istota reads it, and before the reply goes out.';
 }
 
 export function answerUnknownOptions(

@@ -615,18 +615,18 @@
           </Field>
           {#if showCorrespondence}
             <Field
-              label="Mail from people they don't know"
+              label="First mail from someone new"
               badge={badge('answer_unknown_senders')}
               hint={hint(
                 'answer_unknown_senders',
-                'A first mail to their Istota address from someone with no trust and no thread. Self-claims and flagged senders are still held. Spam, bulk mail, mail over the limits and mail from quiet senders is filed without an answer, and mail Istota should not answer alone is passed on.',
+                'A first mail to their Istota address from someone with no trust and no thread. Whether the reply then waits is Outbound approval. Self-claims and flagged senders are still held. Spam, bulk mail, mail over the limits and mail from quiet senders is filed without an answer, and mail Istota should not answer alone is passed on.',
               )}
               error={errors.answer_unknown_senders}
             >
               <Select
                 value={choiceValue(form.answer_unknown_senders)}
                 options={unknownSenderOptions}
-                ariaLabel="Mail from people they don't know"
+                ariaLabel="First mail from someone new"
                 fullWidth
                 disabled={locked('answer_unknown_senders')}
                 onValueChange={(v) => {
@@ -635,18 +635,18 @@
               />
             </Field>
             <Field
-              label="Their profile on correspondents' turns"
+              label="What Istota remembers about them"
               badge={badge('correspondent_user_md')}
               hint={hint(
                 'correspondent_user_md',
-                'Whether USER.md and skill notes load when Istota answers mail someone else wrote, in their mailbox or in a scheduled job.',
+                'Their USER.md and additions to skills, for mail that other people wrote, in scheduled jobs too. A sender can ask for what is in them.',
               )}
               error={errors.correspondent_user_md}
             >
               <Select
                 value={choiceValue(form.correspondent_user_md)}
                 options={profileOnTurnOptions}
-                ariaLabel="Their profile on correspondents' turns"
+                ariaLabel="What Istota remembers about them"
                 fullWidth
                 disabled={locked('correspondent_user_md')}
                 onValueChange={(v) => {
@@ -657,11 +657,14 @@
           {/if}
           {#if form.mail_model !== undefined}
             <MailModelFields
-              label="Model for mail"
+              label="Model for answering mail"
               value={form.mail_model}
               stored={detail.profile.mail_model ?? ''}
               badge={badge('mail_model')}
-              hint={hint('mail_model', 'A thread with a model of its own keeps it.')}
+              hint={hint(
+                'mail_model',
+                'For mail sent to their Istota address, by them or anyone else. A thread with a model of its own keeps it.',
+              )}
               error={errors.mail_model}
               disabled={locked('mail_model')}
               onChange={(next) => {
