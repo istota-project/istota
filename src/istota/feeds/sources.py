@@ -363,8 +363,8 @@ def finish_poll(
 # -- the queue ----------------------------------------------------------------
 
 
-def message_guid(message_id: str) -> str:
-    return f"gmail:{message_id}"
+def message_guid(provider: str, message_id: str) -> str:
+    return f"{provider}:{message_id}"
 
 
 def queue_messages(
@@ -375,6 +375,7 @@ def queue_messages(
     One already stored in any of the source's feeds is left out, since Gmail
     may name a message again.
     """
+    provider = _require_source(conn, source_id).provider
     queued = 0
     for message_id in message_ids:
         cur = conn.execute(
@@ -388,7 +389,7 @@ def queue_messages(
             """,
             (
                 source_id, message_id, feeds_db._utc_iso(now),
-                source_id, message_guid(message_id),
+                source_id, message_guid(provider, message_id),
             ),
         )
         queued += cur.rowcount

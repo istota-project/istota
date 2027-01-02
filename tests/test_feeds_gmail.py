@@ -20,7 +20,7 @@ from istota import db
 from istota.feeds import db as feeds_db
 from istota.feeds import gmail_access, sources
 from istota.feeds.models import FeedsContext
-from istota.feeds.providers import gmail
+from istota.feeds.providers import gmail, mail_items
 from istota.mail import gmail_api, gmail_message
 from tests.support.drift import source_of
 from tests.support.fake_gmail import OWNER, FakeGmail, newsletter
@@ -486,14 +486,14 @@ def test_a_message_gone_from_the_label_is_dropped(feeds, mailbox, change):
 
 
 def test_a_message_nobody_can_read_is_given_up_after_three_runs(feeds, mailbox, monkeypatch):
-    real = gmail.clean_mail
+    real = mail_items.clean_mail
 
     def clean(html, *args, **kwargs):
         if "broken" in html:
             raise RuntimeError("Issue 1 at https://harbour.example.com/broken")
         return real(html, *args, **kwargs)
 
-    monkeypatch.setattr(gmail, "clean_mail", clean)
+    monkeypatch.setattr(mail_items, "clean_mail", clean)
     [broken] = _issues(mailbox, 1, html="<p>broken</p>")
     _issues(mailbox, 1, start=2)
     [result] = feeds.poll()
@@ -770,9 +770,9 @@ def test_nothing_is_locked_while_gmail_is_asked_or_a_message_cleaned(feeds, mail
         assert claimed, "the claim is not visible to other processes"
         seen.append(what)
 
-    answer, clean = mailbox.answer, gmail.clean_mail
+    answer, clean = mailbox.answer, mail_items.clean_mail
     monkeypatch.setattr(mailbox, "answer", lambda r: (check("request"), answer(r))[1])
-    monkeypatch.setattr(gmail, "clean_mail", lambda *a, **k: (check("clean"), clean(*a, **k))[1])
+    monkeypatch.setattr(mail_items, "clean_mail", lambda *a, **k: (check("clean"), clean(*a, **k))[1])
     _issues(mailbox, 2)
     feeds.poll()
     _issues(mailbox, 1, start=3)
@@ -795,7 +795,7 @@ def test_an_issue_is_stored_whole_or_not_at_all(feeds, mailbox, monkeypatch):
 
 def test_a_source_removed_during_its_poll_stops_it(feeds, mailbox, monkeypatch):
     _issues(mailbox, 3)
-    clean = gmail.clean_mail
+    clean = mail_items.clean_mail
 
     def remove(*args, **kwargs):
         with feeds_db.connect(feeds.path) as conn:
@@ -803,7 +803,7 @@ def test_a_source_removed_during_its_poll_stops_it(feeds, mailbox, monkeypatch):
             conn.commit()
         return clean(*args, **kwargs)
 
-    monkeypatch.setattr(gmail, "clean_mail", remove)
+    monkeypatch.setattr(mail_items, "clean_mail", remove)
     assert feeds.poll() == []
     assert len(mailbox.asked("message")) == 1
     assert feeds.rows("SELECT * FROM feeds") == [] and feeds.rows("SELECT * FROM feed_sources") == []
@@ -838,7 +838,7 @@ def test_nothing_about_the_mail_reaches_the_log_or_the_error(feeds, mailbox, cap
     def clean(*args, **kwargs):
         raise ValueError("Issue 9 from notes@harbour.example.com https://harbour.example.com")
 
-    monkeypatch.setattr(gmail, "clean_mail", clean)
+    monkeypatch.setattr(mail_items, "clean_mail", clean)
     _issues(mailbox, 1, start=9)
     feeds.poll()
     mailbox.failures["history"] = 500
