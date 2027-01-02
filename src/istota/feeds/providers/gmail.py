@@ -22,7 +22,6 @@ Rules that hold throughout:
 from __future__ import annotations
 
 import logging
-import random
 import sqlite3
 from collections.abc import Callable
 from datetime import datetime, timezone
@@ -34,18 +33,12 @@ from istota.feeds import sources
 from istota.feeds.gmail_access import (
     ACCESS_REASONS, ERROR_TEXTS, failure_reason, own_labels,
 )
-from istota.feeds.models import (
-    DEFAULT_BACKOFF_MAX_MINUTES,
-    DEFAULT_JITTER_FRACTION,
-    FeedsContext,
-    SourcePollResult,
-    SourceRecord,
-)
-from istota.feeds.poller import _backoff_interval, _rate_limit_interval, _schedule
+from istota.feeds.models import FeedsContext, SourcePollResult, SourceRecord
 from istota.feeds.providers.mail_items import (
-    MAX_MESSAGE_ATTEMPTS, MAX_MESSAGES_PER_RUN, Issue, NoIssue, SourceGone, claimed_sources,
-    current_source, read_mail, run_clock, settle, transaction,
+    MAX_MESSAGES_PER_RUN, Failure, Issue, NoIssue, PollFailed, SourceGone, claimed_sources,
+    current_source, finish, read_mail, run_clock, transaction,
 )
+from istota.feeds.providers.mail_items import drain as drain_queue
 from istota.feeds.providers.mail_items import past as _past
 from istota.mail import gmail_api
 from istota.mail.gmail_message import gmail_full_email, gmail_headers, label_named
@@ -58,14 +51,6 @@ FIRST_FILL_MESSAGES = 100
 RELIST_MESSAGES = 500
 RELIST_OVERLAP_SECONDS = 600
 MAX_HISTORY_PAGES = 10
-
-
-class _PollFailed(Exception):
-    """The poll of this source ends here. ``reason`` is a key of `ERROR_TEXTS`."""
-
-    def __init__(self, reason: str):
-        super().__init__(reason)
-        self.reason = reason
 
 
 class _OtherMailbox(Exception):
@@ -124,7 +109,7 @@ def _poll_source(
     result = SourcePollResult(source_id=source_id)
     try:
         if not token:
-            raise _PollFailed(refused if refused in ACCESS_REASONS else "token_error")
+            raise PollFailed(refused if refused in ACCESS_REASONS else "token_error")
         source, more_history = discover(
             conn, current_source(conn, source_id), token=token, client=client,
             now=clock(), deadline=deadline,
@@ -134,7 +119,7 @@ def _poll_source(
             conn, source, result, token=token, client=client,
             framework_conn=framework_conn, clock=clock, deadline=deadline,
         )
-    except _PollFailed as e:
+    except PollFailed as e:
         result.reason = e.reason
     except gmail_api.GmailError as e:
         if e.status == 429:
@@ -146,54 +131,8 @@ def _poll_source(
     except Exception as e:  # noqa: BLE001 — an answer of a shape nobody expected
         logger.warning("feeds: source_id=%s failed: %s", source_id, type(e).__name__)
         result.reason = "gmail_unavailable"
-    if result.reason or result.rate_limited:
-        logger.info(
-            "feeds: source_id=%s not read: %s", source_id, result.reason or "rate limited",
-        )
-    _finish(conn, result, now=clock())
+    finish(conn, result, now=clock(), texts=ERROR_TEXTS, access_reasons=ACCESS_REASONS)
     return result
-
-
-def _finish(conn: sqlite3.Connection, result: SourcePollResult, *, now: datetime) -> None:
-    """Store the outcome and the next poll time, and release the claim."""
-    rng = random.Random()
-
-    def after(minutes: float) -> str:
-        return _schedule(now, minutes, DEFAULT_JITTER_FRACTION, rng)
-
-    with transaction(conn):
-        # Read again: the user may have changed the interval in the meantime.
-        source = current_source(conn, result.source_id)
-        # One that failed waits for the usual interval: its next try is worth
-        # more once some time has passed.
-        if sources.has_untried(conn, source.id):
-            result.more = True
-        interval = source.poll_interval_minutes
-        error, reason, errors = source.last_error, source.last_error_reason, source.error_count
-        fetched_at, throttled_at = source.last_fetched_at, source.last_throttled_at
-        if result.rate_limited:
-            # As for a feed: a 429 says nothing about an earlier error.
-            throttled_at = now.isoformat()
-            next_poll_at = after(_rate_limit_interval(interval, None))
-        elif result.reason:
-            reason = result.reason
-            error = ERROR_TEXTS[reason].format(label=source.label_name)
-            if reason in ACCESS_REASONS:
-                next_poll_at = after(interval)
-            else:
-                errors += 1
-                next_poll_at = after(
-                    _backoff_interval(interval, errors, DEFAULT_BACKOFF_MAX_MINUTES)
-                )
-        else:
-            error, reason, errors, throttled_at = None, None, 0, None
-            fetched_at = now.isoformat()
-            next_poll_at = fetched_at if result.more else after(interval)
-        sources.finish_poll(
-            conn, source.id, next_poll_at=next_poll_at, last_fetched_at=fetched_at,
-            last_throttled_at=throttled_at, last_error=error, last_error_reason=reason,
-            error_count=errors,
-        )
 
 
 # -- discovery ----------------------------------------------------------------
@@ -264,7 +203,7 @@ def _identify(
         except sources.SourceError:
             refusal = "label_already_added"
     if refusal or found is None:
-        raise _PollFailed(refusal or "label_not_found")
+        raise PollFailed(refusal or "label_not_found")
     return current_source(conn, source.id), history_id
 
 
@@ -399,76 +338,29 @@ def drain(
     clock: Callable[[], datetime],
     deadline: float | None = None,
 ) -> None:
-    """Read this run's share of the queue, adding what is new to ``result``.
+    """Read this run's share of the queue, as :func:`mail_items.drain` does.
 
-    A message that cannot be read goes behind the others and is tried again in
-    a later run. Raises when it is Gmail, or the sign-in check, that failed.
-
-    A 5xx or no answer can be either. The next message tells: when Gmail
-    answers for any message of the run, the failure was the message's own, and
-    two failures in a row are an outage. A run in which Gmail answered for none
-    counts against no message, but sends the two behind the others, or a pair
-    that always fails would be the start of every run.
+    A 5xx or no answer can be Gmail failing, or Gmail failing on one message.
     """
-    answered = False
-    unclear: list[str] = []
-
-    def count_failed(message_ids: list[str]) -> None:
-        with transaction(conn):
-            current_source(conn, source.id)
-            for failed in message_ids:
-                sources.count_failed_attempt(
-                    conn, source.id, failed, max_attempts=MAX_MESSAGE_ATTEMPTS,
-                )
-
-    def settle_unclear() -> None:
-        if answered and unclear:
-            logger.warning(
-                "feeds: source_id=%s Gmail did not give %d message(s)", source.id, len(unclear),
-            )
-            count_failed(unclear)
-        elif unclear:
-            with transaction(conn):
-                current_source(conn, source.id)
-                sources.requeue_last(conn, source.id, unclear, now=clock())
-        unclear.clear()
-
-    unavailable: gmail_api.GmailError | None = None
-    for message_id in sources.next_queued(conn, source.id, limit=MAX_MESSAGES_PER_RUN):
-        if _past(deadline):
-            break
+    def read(message_id: str) -> Issue | NoIssue:
         if framework_conn is None:
-            raise _PollFailed("mail_check_unavailable")
-        try:
-            read = _read_message(
-                source, message_id, token=token, client=client, framework_conn=framework_conn,
-            )
-            with transaction(conn):
-                current_source(conn, source.id)
-                result.new_entries += settle(conn, source.id, message_id, read, now=clock())
-        except (_PollFailed, SourceGone, sqlite3.Error):
-            raise
-        except Exception as e:  # noqa: BLE001 — one message, not the source
-            is_gmail = isinstance(e, gmail_api.GmailError)
-            if is_gmail and _is_unclear(e):
-                unavailable = e
-                unclear.append(message_id)
-                if len(unclear) == 2:
-                    settle_unclear()
-                    raise
-                continue
-            if is_gmail and not _is_about_one_message(e):
-                raise
-            logger.warning(
-                "feeds: source_id=%s a message could not be read: %s", source.id,
-                e.reason if is_gmail else type(e).__name__,
-            )
-            count_failed([message_id])
-        answered = True
-        settle_unclear()
-    settle_unclear()
-    if unavailable is not None and not answered:
-        raise unavailable
+            raise PollFailed("mail_check_unavailable")
+        return _read_message(
+            source, message_id, token=token, client=client, framework_conn=framework_conn,
+        )
+
+    drain_queue(
+        conn, source, result, read=read, judge=_judge, clock=clock,
+        stop=lambda: _past(deadline), limit=MAX_MESSAGES_PER_RUN,
+    )
+
+
+def _judge(error: Exception) -> tuple[Failure, str]:
+    if not isinstance(error, gmail_api.GmailError):
+        return "message", type(error).__name__
+    if _is_unclear(error):
+        return "unclear", error.reason
+    return ("message" if _is_about_one_message(error) else "over"), error.reason
 
 
 def _is_unclear(error: gmail_api.GmailError) -> bool:
@@ -513,7 +405,7 @@ def _read_message(
         withheld = is_auth_mail(framework_conn, mail)
     except sqlite3.Error as e:
         logger.warning("feeds: sign-in mail check unavailable: %s", type(e).__name__)
-        raise _PollFailed("mail_check_unavailable") from None
+        raise PollFailed("mail_check_unavailable") from None
     if withheld:
         return NoIssue("auth")
 

@@ -4,28 +4,39 @@ A provider finds its messages, fetches them and asks ``is_auth_mail``.
 :func:`read_mail` then filters, cleans and names one message, writing nothing,
 and :func:`settle` stores what came of it. Neither knows where it came from.
 Around them is what the polls have in common: the clock, the claims, the
-transaction and the limits of a run.
+transaction and the limits of a run, and for the two that ask a server,
+:func:`drain` and :func:`finish`.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
+import logging
+import random
 import sqlite3
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Collection, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
+from typing import Literal
 
 from istota.feeds import sources
 from istota.feeds.mail.clean import MAX_INPUT_CHARS, Cleaned, clean_mail
 from istota.feeds.mail.identity import (
     Headers, Identity, label_identity, mail_identity, skip_reason,
 )
-from istota.feeds.models import GROUP_BY_LABEL, FetchedItem, SourceRecord
-from istota.feeds.poller import BodyFields, body_fields
+from istota.feeds.models import (
+    DEFAULT_BACKOFF_MAX_MINUTES, DEFAULT_JITTER_FRACTION, GROUP_BY_LABEL, FetchedItem,
+    SourcePollResult, SourceRecord,
+)
+from istota.feeds.poller import (
+    BodyFields, _backoff_interval, _rate_limit_interval, _schedule, body_fields,
+)
 from istota.feeds.sanitize import extract_images, image_identity
+
+logger = logging.getLogger("istota.feeds.mail")
 
 # How many earlier posts, and how many pictures at the top of each, tell a logo.
 LOGO_POSTS = 10
@@ -81,6 +92,14 @@ def claimed_sources(
 
 class SourceGone(Exception):
     """The user removed the source while it was being polled."""
+
+
+class PollFailed(Exception):
+    """The poll of this source ends here. ``reason`` is a key of its provider's texts."""
+
+    def __init__(self, reason: str):
+        super().__init__(reason)
+        self.reason = reason
 
 
 @contextmanager
@@ -223,3 +242,158 @@ def _without_logo(conn: sqlite3.Connection, feed_id: int, item: FetchedItem) -> 
             image_urls=body.image_urls,
         )
     return item
+
+
+# -- a source whose server is asked for each message --------------------------
+
+
+# What a message that was not read says about the rest of the run: nothing; maybe
+# that the server fails; that the run is over; that the connection is gone, and
+# perhaps because of this message.
+Failure = Literal["message", "unclear", "over", "lost"]
+
+
+def drain(
+    conn: sqlite3.Connection,
+    source: SourceRecord,
+    result: SourcePollResult,
+    *,
+    read: Callable[[str], Issue | NoIssue],
+    judge: Callable[[Exception], tuple[Failure, str]],
+    clock: Callable[[], datetime],
+    stop: Callable[[], bool],
+    limit: int,
+) -> None:
+    """Read this run's share of the queue, adding what is new to ``result``.
+
+    ``read`` fetches and cleans one message and writes nothing. ``judge`` says
+    what its exception means, and names it for the log.
+
+    A message that cannot be read goes behind the others and is tried again in
+    a later run. Raises when it is the server, or the sign-in check, that failed.
+
+    An "unclear" failure can be either. The next message tells: when the server
+    answers for any message of the run, the failure was the message's own, and
+    two failures in a row are an outage. A run in which it answered for none
+    counts against no message, but sends the two behind the others, or a pair
+    that always fails would be the start of every run.
+    """
+    answered = False
+    unclear: list[str] = []
+
+    def count_failed(message_ids: list[str]) -> None:
+        with transaction(conn):
+            current_source(conn, source.id)
+            for failed in message_ids:
+                sources.count_failed_attempt(
+                    conn, source.id, failed, max_attempts=MAX_MESSAGE_ATTEMPTS,
+                )
+
+    def put_last(message_ids: list[str]) -> None:
+        with transaction(conn):
+            current_source(conn, source.id)
+            sources.requeue_last(conn, source.id, message_ids, now=clock())
+
+    def settle_unclear() -> None:
+        if answered and unclear:
+            logger.warning(
+                "feeds: source_id=%s the server did not give %d message(s)",
+                source.id, len(unclear),
+            )
+            count_failed(unclear)
+        elif unclear:
+            put_last(unclear)
+        unclear.clear()
+
+    unavailable: Exception | None = None
+    for message_id in sources.next_queued(conn, source.id, limit=limit):
+        if stop():
+            break
+        try:
+            found = read(message_id)
+            with transaction(conn):
+                current_source(conn, source.id)
+                result.new_entries += settle(conn, source.id, message_id, found, now=clock())
+        except (PollFailed, SourceGone, sqlite3.Error):
+            raise
+        except Exception as e:  # noqa: BLE001 — one message, not the source
+            failure, named = judge(e)
+            if failure == "unclear":
+                unavailable = e
+                unclear.append(message_id)
+                if len(unclear) == 2:
+                    settle_unclear()
+                    raise
+                continue
+            if failure == "lost":
+                settle_unclear()
+                put_last([message_id])
+                raise
+            if failure == "over":
+                raise
+            logger.warning(
+                "feeds: source_id=%s a message could not be read: %s", source.id, named,
+            )
+            count_failed([message_id])
+        answered = True
+        settle_unclear()
+    settle_unclear()
+    if unavailable is not None and not answered:
+        raise unavailable
+
+
+def finish(
+    conn: sqlite3.Connection,
+    result: SourcePollResult,
+    *,
+    now: datetime,
+    texts: Mapping[str, str],
+    access_reasons: Collection[str],
+) -> None:
+    """Store the outcome and the next poll time, and release the claim.
+
+    ``texts`` is what the user reads for each reason. One of ``access_reasons``
+    is the user's to put right, and not an error.
+    """
+    if result.reason or result.rate_limited:
+        logger.info(
+            "feeds: source_id=%s not read: %s", result.source_id, result.reason or "rate limited",
+        )
+    rng = random.Random()
+
+    def after(minutes: float) -> str:
+        return _schedule(now, minutes, DEFAULT_JITTER_FRACTION, rng)
+
+    with transaction(conn):
+        # Read again: the user may have changed the interval in the meantime.
+        source = current_source(conn, result.source_id)
+        # One that failed waits for the usual interval: its next try is worth
+        # more once some time has passed.
+        if sources.has_untried(conn, source.id):
+            result.more = True
+        interval = source.poll_interval_minutes
+        error, reason, errors = source.last_error, source.last_error_reason, source.error_count
+        fetched_at, throttled_at = source.last_fetched_at, source.last_throttled_at
+        if result.rate_limited:
+            # As for a feed: a 429 says nothing about an earlier error.
+            throttled_at = now.isoformat()
+            next_poll_at = after(_rate_limit_interval(interval, None))
+        elif result.reason:
+            reason = result.reason
+            error = texts[reason].format(label=source.label_name)
+            if reason in access_reasons:
+                next_poll_at = after(interval)
+            else:
+                errors += 1
+                next_poll_at = after(
+                    _backoff_interval(interval, errors, DEFAULT_BACKOFF_MAX_MINUTES)
+                )
+        else:
+            error, reason, errors, throttled_at = None, None, 0, None
+            fetched_at = now.isoformat()
+            next_poll_at = fetched_at if result.more else after(interval)
+        sources.finish_poll(
+            conn, source.id, next_poll_at=next_poll_at, last_fetched_at=fetched_at,
+            last_throttled_at=throttled_at, last_error=error, last_error_reason=reason,
+            error_count=errors,
+        )
