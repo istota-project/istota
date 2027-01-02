@@ -152,7 +152,7 @@ class TestNothingRemoteIsLoaded:
 
     def test_when_a_post_hides_all_of_its_body(self):
         reading = _render(f'<div style="display:none"><p>a</p><img src="{PICTURE}"></div>', profile=POST)
-        assert (reading.html, reading.blocked_images) == ("<div><p>a</p><img></div>", 1)
+        assert (reading.html, reading.blocked_images) == ("<div><p>a</p></div>", 1)
 
     def test_without_the_packages(self):
         code = (
@@ -254,20 +254,41 @@ class TestAnswers:
         def fail(url):
             raise KeyError(url)
         reading = _render(f'<p>a</p><img src="{PICTURE}">', fail)
-        assert (reading.html, reading.blocked_images) == ("<p>a</p><img>", 1)
+        assert (reading.html, reading.blocked_images) == ("<p>a</p>", 1)
         assert "KeyError" in caplog.text and "x.test" not in caplog.text
 
     def test_the_count_covers_both_parts(self):
         reading = _render(_reply(
-            f'<img src="{PICTURE}"><img src="cid:a">', f'<p>a</p><img src="{PICTURE}">',
+            f'<img src="{PICTURE}" alt="Pier"><img src="cid:a">', f'<p>a</p><img src="{PICTURE}">',
         ))
-        assert reading.quoted_html.count("<img>") == 2
+        assert reading.quoted_html.count("<img") == 1
         assert reading.blocked_images == 3
 
     def test_a_mail_of_pictures_alone_is_its_placeholders(self):
         reading = _render(f'<img src="{PICTURE}" alt="One"><img src="{PICTURE}">')
-        assert reading.html == '<img alt="One"><img>'
+        assert reading.html == '<img alt="One">'
         assert (reading.blocked_images, reading.fell_back) == (2, False)
+
+
+class TestNoDescription:
+    """A box that says nothing helps nobody."""
+
+    @pytest.mark.parametrize("alt", ["", ' alt=""', ' alt=" "', ' alt="&#8230;"', ' alt="42"'])
+    def test_a_blocked_one_goes_with_what_held_it(self, alt):
+        reading = _render(
+            f'<p>a</p><div><a href="https://x.test/"><span><img src="{PICTURE}"{alt}></span></a></div><p>b</p>'
+        )
+        assert (reading.html, reading.blocked_images) == ("<p>a</p><p>b</p>", 1)
+
+    def test_what_holds_more_stays(self):
+        reading = _render(
+            f'<div>a</div><div><br></div><div><img src="{PICTURE}"> words</div><ul><li><img src="{PICTURE}"></li>'
+            f'<li>b<img src="{PICTURE}"></li></ul><table>{"<tr><td>c</td><td><img src=x.gif></td></tr>" * 2}</table>'
+        )
+        assert reading.html.startswith("<div>a</div><div><br></div><div> words</div><ul><li>b</li></ul>")
+
+    def test_a_shown_one_stays(self):
+        assert _render(f'<img src="{PICTURE}">', lambda url: ANSWER).html.startswith("<img src=")
 
 
 class TestWithoutIt:
