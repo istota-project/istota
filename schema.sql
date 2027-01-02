@@ -331,7 +331,7 @@ CREATE TABLE IF NOT EXISTS email_aliases (
     alias TEXT NOT NULL,  -- the full address, lowercased
     user_id TEXT NOT NULL,
     service TEXT NOT NULL,  -- slug, what this was made for
-    purpose TEXT NOT NULL DEFAULT 'notify',  -- notify | signup | discard
+    purpose TEXT NOT NULL DEFAULT 'notify',  -- notify | signup | discard | feed
     status TEXT NOT NULL DEFAULT 'live',  -- reserved | live | revoked; reserved: signup only
     label TEXT,  -- the user's own words
     created_at TEXT DEFAULT (datetime('now')),
@@ -341,6 +341,9 @@ CREATE TABLE IF NOT EXISTS email_aliases (
     signup_task_id INTEGER,  -- the one task a signup alias may start
     last_received_at TEXT,
     received_count INTEGER NOT NULL DEFAULT 0,
+    -- The source in the user's feeds.db that reads this mail (`feed_sources.label_id`);
+    -- NULL for every purpose but feed. Several addresses may share one.
+    feed_ref TEXT,
     -- Across all users: the address alone says whose mail it is.
     UNIQUE (alias),
     FOREIGN KEY (signup_task_id) REFERENCES tasks(id)
@@ -348,6 +351,7 @@ CREATE TABLE IF NOT EXISTS email_aliases (
 CREATE INDEX IF NOT EXISTS idx_email_aliases_user ON email_aliases(user_id);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_email_aliases_signup ON email_aliases(user_id, service)
     WHERE purpose = 'signup' AND status != 'revoked';
+CREATE INDEX IF NOT EXISTS idx_email_aliases_feed_ref ON email_aliases(user_id, feed_ref);
 
 -- Mail filed under an alias. Untrusted content, never a request.
 CREATE TABLE IF NOT EXISTS alias_messages (
@@ -401,8 +405,8 @@ CREATE TABLE IF NOT EXISTS processed_emails (
     task_id INTEGER,
     -- plus_address (a user's own address, either spelling), signup, sender_match, thread_match, thread_room, discarded, quiet, auto_reply, read_error, throttled,
     -- passed_on (left for a person), spam, bulk, not_answered (the classifier's `file`).
-    -- No user's mailbox mail (`mail.ownership.PRIVATE_ROUTES`): alias (filed or counted), alias_unknown, alias_revoked, alias_orphaned (its user is gone),
-    -- alias_off (catch-all mode is), alias_throttled, reserved (an address the mail server keeps), own_domain (a sender at the bot's domain),
+    -- No user's mailbox mail (`mail.ownership.PRIVATE_ROUTES`): alias (filed, queued for feeds or counted), alias_unknown, alias_revoked, alias_orphaned (its user is gone),
+    -- alias_off (catch-all mode is), alias_throttled, alias_feed_unavailable (the feeds it is for are gone or off), reserved (an address the mail server keeps), own_domain (a sender at the bot's domain),
     -- probe (Istota's own test of the mailbox, mail/probe.py).
     routing_method TEXT,
     processed_at TEXT DEFAULT (datetime('now')),

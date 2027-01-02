@@ -23,6 +23,7 @@ from istota.lib.skill_module import bundled_skill_module, skill_argv
 from istota.sandbox import peer_process
 from istota.sandbox.host_paths import skill_file_env
 from istota.credentials.names import VAULT_NAME_RE, label_for_display
+from istota.feeds.models import ALIAS_SOURCE_SCHEME
 from istota.mail.aliases import MINT_COUNTED_VAR
 from istota.outbound.client import HOLD_VAR, SOCKET_VAR, STRICT_VAR
 from istota.rooms.scopes import WEAK_REQUEST_REFUSAL
@@ -435,6 +436,19 @@ class _ValueCounter:
         if len(parts) % 2 == 0:
             self._in_string = not self._in_string
         return self.count
+
+
+def _asks_for_alias(skill: str, args: list[str]) -> bool:
+    """Whether a run may make an alias address, by the one spelling of each verb
+    that is counted: `email alias new` and `feeds add --url alias:NAME`."""
+    args = [str(arg) for arg in args]
+    if skill == "email":
+        return args[:2] == ["alias", "new"]
+    if skill != "feeds" or args[:1] != ["add"]:
+        return False
+    urls = [value for flag, value in zip(args, args[1:]) if flag == "--url"]
+    urls += [arg.removeprefix("--url=") for arg in args if arg.startswith("--url=")]
+    return any(url.strip().lower().startswith(ALIAS_SOURCE_SCHEME) for url in urls)
 
 
 class SkillProxy:
@@ -981,7 +995,7 @@ class SkillProxy:
             else:
                 module = bundled_skill_module(skill)
             cmd = skill_argv(module, args)
-            asks_for_alias = skill == "email" and list(args)[:2] == ["alias", "new"]
+            asks_for_alias = _asks_for_alias(skill, args)
 
             # Merge envs: base gets only the credentials this skill needs
             merged_env = dict(self.base_env)
@@ -1008,11 +1022,11 @@ class SkillProxy:
                 )
                 return
 
-            # argparse takes other spellings (`-- alias new`). They run without
-            # the mark, and the skill then makes no alias.
+            # argparse takes other spellings (`-- alias new`, `--ur`). They run
+            # without the mark, and the skill then makes no alias.
             merged_env.pop(MINT_COUNTED_VAR, None)
             if asks_for_alias:
-                if not self._spend_alias_mint(conn):
+                if not self._spend_alias_mint(conn, skill):
                     self._skill_slots.release()
                     return
                 merged_env[MINT_COUNTED_VAR] = "1"
@@ -1506,16 +1520,16 @@ class SkillProxy:
             return False
         return True
 
-    def _spend_alias_mint(self, conn: socket.socket) -> bool:
-        """Charge one run of `email alias new`; refuse past the budget. Refusals count."""
+    def _spend_alias_mint(self, conn: socket.socket, skill: str) -> bool:
+        """Charge one run that makes an alias; refuse past the budget. Refusals count."""
         with self._alias_mint_lock:
             self._alias_mints += 1
             count = self._alias_mints
         if count <= self.alias_mint_limit:
             return True
         logger.warning(
-            "proxy_rejected task_id=%s type=skill skill=email count=%d limit=%d "
-            "reason=alias_mint_limit", self.task_id, count, self.alias_mint_limit,
+            "proxy_rejected task_id=%s type=skill skill=%s count=%d limit=%d "
+            "reason=alias_mint_limit", self.task_id, skill, count, self.alias_mint_limit,
         )
         message = (
             f"Limit reached: one task may ask for {self.alias_mint_limit} alias addresses. "

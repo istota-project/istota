@@ -39,7 +39,7 @@ it.each([
   ['', 409, undefined],
   ['google', 409, undefined],
   ['no-aliases', 200, 0],
-  ['aliases', 200, 6],
+  ['aliases', 200, 12],
   ['aliases-fail', 500, undefined],
 ])('serves the aliases of %s', async (state, status, count) => {
   const answer = await (await serve(state))('/settings/aliases');
@@ -50,7 +50,17 @@ it('serves an alias of each kind, and mail in each state', async () => {
   const get = await serve('aliases');
   const { aliases } = (await get('/settings/aliases')).body;
   expect(new Set(aliases.map((row: any) => row.purpose))).toEqual(
-    new Set(['notify', 'signup', 'discard']),
+    new Set(['notify', 'signup', 'discard', 'feed']),
+  );
+  // A link from the Feeds settings finds its alias here.
+  const fed = (await get('/feeds/sources')).body.sources.flatMap((s: any) => s.addresses);
+  const byId = (rows: any[], key: string) =>
+    Object.fromEntries(rows.map((row) => [row.id, [row[key], row.status]]));
+  expect(byId(fed, 'address')).toEqual(
+    byId(
+      aliases.filter((row: any) => row.purpose === 'feed'),
+      'alias',
+    ),
   );
   const mail = (await get('/settings/aliases/6/messages')).body;
   expect(mail.messages[0].body).toContain('https://');

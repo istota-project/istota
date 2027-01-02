@@ -53,6 +53,8 @@ The password is stored encrypted. The bot does not see it.
 
 Say which mailbox you mean. Otherwise the bot looks in its own.
 
+A folder with newsletters can also be [read as feeds](../records/follow-feeds.md#read-a-folder-of-a-mail-account-as-feeds). That starts only when you add the folder there.
+
 ## Change or remove an account
 
 - **To change it**, choose Edit in the account's menu. A password you leave empty stays as it was.

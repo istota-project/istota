@@ -224,6 +224,10 @@ class Email:
     delivered_to: tuple[tuple[str, str], ...] = ()
     # Where the sender asks for answers, when the mail says so; addresses only.
     reply_to: tuple[str, ...] = ()
+    # Which mailing list sent it, and where its posts go; None for Gmail, whose
+    # reader has all headers. For the feeds, and never in JSON output.
+    list_id: str | None = None
+    list_post: str | None = None
 
     @property
     def authentication_results_headers(self) -> tuple[str, ...]:
@@ -293,7 +297,9 @@ def _require_imap_tools():
         raise ImportError("imap-tools not installed. Install with: uv sync --extra email")
 
 
-def _get_mailbox(config: EmailConfig) -> MailBox:
+def _get_mailbox(
+    config: EmailConfig, *, limits: mail_connect.AnswerLimits | None = None,
+) -> MailBox:
     """A connected bot-box mailbox, TLS verified, through `istota.mail.connect`.
 
     Always carries an explicit socket timeout so a blackholed / unreachable IMAP
@@ -301,23 +307,32 @@ def _get_mailbox(config: EmailConfig) -> MailBox:
     on an infinite socket wait.
     """
     _require_imap_tools()
+    bounded = {} if limits is None else {"limits": limits}
     if config.check_public:
         return mail_connect.open_imap(
-            config, check_public=True, private_hosts=config.private_hosts,
+            config, check_public=True, private_hosts=config.private_hosts, **bounded,
         )
-    return mail_connect.open_imap(config)
+    return mail_connect.open_imap(config, **bounded)
 
 
 @contextmanager
-def imap_session(config: EmailConfig):
+def imap_session(
+    config: EmailConfig, *, open_inbox: bool = True,
+    limits: mail_connect.AnswerLimits | None = None,
+):
     """A signed-in IMAP session, logged out on exit.
 
     The one login: every reader here and the first-run setup's connection
     check open their session through it, so a check that passes signed in the
-    way the poller will.
+    way the poller will. The sign-in opens the inbox with SELECT, which
+    ``open_inbox=False`` leaves out for a caller that only ever examines.
+    ``limits`` bounds what a connected account's server answers.
     """
-    with _get_mailbox(config) as mailbox:
-        mailbox.login(config.imap_user, mail_connect.reveal_password(config.imap_password))
+    opened = {} if open_inbox else {"initial_folder": None}
+    bounded = {} if limits is None else {"limits": limits}
+    with _get_mailbox(config, **bounded) as mailbox:
+        mailbox.login(
+            config.imap_user, mail_connect.reveal_password(config.imap_password), **opened)
         yield mailbox
 
 
@@ -442,6 +457,18 @@ def _decoded_header_str(msg, name: str) -> str | None:
     return " ".join(decoded.split())
 
 
+def _header_words(msg, name: str) -> str | None:
+    """A header that may hold words, decoded and on one line. Never raises."""
+    value = _header_str(msg, name)
+    if not value:
+        return None
+    try:
+        value = str(make_header(decode_header(value)))
+    except Exception as e:  # noqa: BLE001 — a header must not cost us the mail
+        logger.debug("header %s could not be decoded: %s", name, type(e).__name__)
+    return " ".join(value.split())
+
+
 def _snippet_from_msg(msg, limit: int = 200) -> str:
     """Whitespace-collapsed first ~`limit` chars of a message body.
 
@@ -491,11 +518,12 @@ def _folder_uidvalidity(mailbox, folder: str) -> int:
                 value = value.decode("ascii", "ignore")
             return int(str(value).strip())
     except Exception as e:
-        logger.debug("UIDVALIDITY absent from SELECT for %s: %s", folder, e)
+        logger.debug("UIDVALIDITY absent from SELECT for %s: %s", folder, type(e).__name__)
     try:
         return int(mailbox.folder.status(folder, ["UIDVALIDITY"])["UIDVALIDITY"])
     except Exception as e:
-        logger.warning("Could not read UIDVALIDITY for folder %s: %s", folder, e)
+        # The type only: a refusal quotes the server, which may name the account.
+        logger.warning("Could not read UIDVALIDITY for folder %s: %s", folder, type(e).__name__)
         return 0
 
 
@@ -513,11 +541,11 @@ def _folder_uidnext(mailbox, folder: str) -> int:
                 value = value.decode("ascii", "ignore")
             return int(str(value).strip())
     except Exception as e:
-        logger.debug("UIDNEXT absent from SELECT for %s: %s", folder, e)
+        logger.debug("UIDNEXT absent from SELECT for %s: %s", folder, type(e).__name__)
     try:
         return int(mailbox.folder.status(folder, ["UIDNEXT"])["UIDNEXT"])
     except Exception as e:
-        logger.warning("Could not read UIDNEXT for folder %s: %s", folder, e)
+        logger.warning("Could not read UIDNEXT for folder %s: %s", folder, type(e).__name__)
         return 0
 
 
@@ -816,7 +844,26 @@ def _msg_to_email(
         uidvalidity=uidvalidity,
         delivered_to=_delivered_to(msg, recipient_headers),
         reply_to=tuple(getattr(msg, "reply_to", None) or ()),
+        list_id=_header_words(msg, "list-id"),
+        list_post=_header_words(msg, "list-post"),
     )
+
+
+def read_from_open_folder(mailbox, uid: str) -> Email | None:
+    """One message of the folder the caller has opened, or ``None`` when it is gone.
+
+    Not marked as seen. Raises ``ValueError`` for one that cannot be parsed. The
+    caller asks ``is_auth_mail``, as it would of `read_email`'s.
+    """
+    found = _fetch_each(
+        mailbox, AND(uid=uid), limit=1, reverse=False, build=_msg_to_email,
+        unparsed=lambda _uid: False,
+    )
+    if not found:
+        return None
+    if found[0] is False:
+        raise ValueError("the message could not be parsed")
+    return found[0]
 
 
 _CALENDAR_CONTENT_TYPES = ("text/calendar", "application/ics")

@@ -12,10 +12,11 @@ sender trusted.
 
 A purpose decides what becomes of the mail: ``notify`` files it and tells the
 user, ``discard`` only counts it, and ``signup`` is for the credential path
-alone, because its mail can start a task. ``mint_alias`` therefore makes the
-first two, and neither ``revoke_alias`` nor ``restore_alias`` touches a signup
-alias: its credential does, or Istota would go on using an address that takes
-no mail.
+alone, because its mail can start a task. ``mint_alias`` therefore makes no
+signup alias, and neither ``revoke_alias`` nor ``restore_alias`` touches one:
+its credential does, or Istota would go on using an address that takes no mail.
+``feed`` is mail read as the user's feeds. ``feeds/alias_mail.py`` makes such an
+address together with the source that reads it, so no surface offers the purpose.
 
 A signup alias is ``reserved`` before its credential is written and ``live`` in
 the transaction that writes it, so a reserved row nobody is working on has no
@@ -34,7 +35,7 @@ import sqlite3
 import unicodedata
 from collections.abc import Iterable
 from contextlib import closing
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, field, fields
 from email.utils import getaddresses, parseaddr
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -55,7 +56,7 @@ logger = logging.getLogger(__name__)
 #: read aloud or copied off a screen is not mistaken for another.
 ALIAS_ALPHABET = "abcdefghjkmnpqrstuvwxyz23456789"
 
-PURPOSES = ("notify", "signup", "discard")
+PURPOSES = ("notify", "signup", "discard", "feed")
 
 #: Set for a skill process by the skill proxy when it has counted the call against
 #: ``[security] alias_mints_per_task``. Without it the skill makes no alias.
@@ -98,6 +99,7 @@ class Alias:
     signup_task_id: int | None
     last_received_at: str | None
     received_count: int
+    feed_ref: str | None = field(repr=False)  # joins it to its source, and is shown nowhere
 
 
 @dataclass(frozen=True)
@@ -139,9 +141,14 @@ def service_for_label(label: str) -> str:
     return slug[:_SERVICE_MAX_CHARS].rstrip("-") or "unnamed"
 
 
+def catchall_on(config: Config) -> bool:
+    """Whether mail can reach an alias at all."""
+    return bool(config.email.catchall_domain and config.email.bot_domain)
+
+
 def require_catchall(config: Config) -> None:
     """Refuse while no mail could reach an alias. Every surface asks this first."""
-    if not config.email.catchall_domain or not config.email.bot_domain:
+    if not catchall_on(config):
         raise AliasRefused("catchall_off", "catch-all mode is off")
 
 
@@ -151,12 +158,18 @@ def _over_limit(user_id: str, limit: int) -> AliasRefused:
 
 def mint_alias(
     conn: sqlite3.Connection, config: Config, user_id: str, service: str,
-    *, purpose: str = "notify", label: str | None = None,
+    *, purpose: str = "notify", label: str | None = None, feed_ref: str | None = None,
 ) -> Alias:
-    """Make a live alias of ``user_id``'s for ``service``. Raises :class:`AliasRefused`."""
-    if purpose not in PURPOSES or purpose == "signup":
+    """Make a live alias of ``user_id``'s for ``service``. Raises :class:`AliasRefused`.
+
+    ``feed_ref`` is the token of the source that reads the mail, and goes with
+    the purpose ``feed`` alone.
+    """
+    if purpose not in PURPOSES or purpose == "signup" or (purpose == "feed") != bool(feed_ref):
         raise AliasRefused("bad_purpose", f"an alias cannot be made for {purpose!r}")
-    return _insert_alias(conn, config, user_id, service, purpose=purpose, status="live", label=label)
+    return _insert_alias(
+        conn, config, user_id, service, purpose=purpose, status="live", label=label,
+        feed_ref=feed_ref)
 
 
 def reserve_signup(
@@ -251,7 +264,7 @@ def start_signup_followup(
 
 def _insert_alias(
     conn: sqlite3.Connection, config: Config, user_id: str, service: str,
-    *, purpose: str, status: str, label: str | None = None,
+    *, purpose: str, status: str, label: str | None = None, feed_ref: str | None = None,
 ) -> Alias:
     require_catchall(config)
     domain = config.email.bot_domain
@@ -266,7 +279,7 @@ def _insert_alias(
         config.email.bot_local_part, config.email.shared_address, *settings.reserved_local_parts,
     }
     taken.update(user.lower() for user in config.users)
-    label = " ".join((label or "").split())[:LABEL_MAX_CHARS] or None
+    label = _stored_label(label)
     limit = settings.max_aliases_per_user
     for _ in range(_MINT_ATTEMPTS):
         local = generate_local_part(settings.local_part_length)
@@ -276,10 +289,10 @@ def _insert_alias(
             # Counted inside the insert, so that two connections cannot both
             # find the last free place.
             cursor = conn.execute(
-                "INSERT INTO email_aliases (alias, user_id, service, purpose, status, label) "
-                "SELECT ?, ?, ?, ?, ?, ? WHERE ? = 0 OR "
+                "INSERT INTO email_aliases (alias, user_id, service, purpose, status, label, feed_ref) "
+                "SELECT ?, ?, ?, ?, ?, ?, ? WHERE ? = 0 OR "
                 "(SELECT COUNT(*) FROM email_aliases WHERE user_id = ? AND status != 'revoked') < ?",
-                (f"{local}@{domain}", user_id, service, purpose, status, label,
+                (f"{local}@{domain}", user_id, service, purpose, status, label, feed_ref,
                  limit, user_id, limit),
             )
         except sqlite3.IntegrityError:
@@ -290,6 +303,10 @@ def _insert_alias(
             f"SELECT {_ALIAS_COLUMNS} FROM email_aliases WHERE id = ?", (cursor.lastrowid,),
         ).fetchone())
     raise AliasRefused("no_free_address", f"no free address in {_MINT_ATTEMPTS} draws")
+
+
+def _stored_label(label: str | None) -> str | None:
+    return " ".join((label or "").split())[:LABEL_MAX_CHARS] or None
 
 
 def get_alias_by_address(conn: sqlite3.Connection, address: str) -> Alias | None:
@@ -354,14 +371,34 @@ def revoke_alias(conn: sqlite3.Connection, user_id: str, alias_id: int) -> bool:
     return cursor.rowcount == 1
 
 
+def revoke_feed_aliases(conn: sqlite3.Connection, user_id: str, feed_ref: str) -> int:
+    """End every address of ``user_id``'s whose mail the source ``feed_ref`` reads; how many."""
+    return conn.execute(
+        "UPDATE email_aliases SET status = 'revoked', revoked_at = datetime('now') "
+        "WHERE user_id = ? AND feed_ref = ? AND purpose = 'feed' AND status != 'revoked'",
+        (user_id, feed_ref),
+    ).rowcount
+
+
+def label_feed_aliases(
+    conn: sqlite3.Connection, user_id: str, feed_ref: str, label: str,
+) -> None:
+    """Label every address of ``user_id``'s whose mail the source ``feed_ref`` reads."""
+    conn.execute(
+        "UPDATE email_aliases SET label = ? WHERE user_id = ? AND feed_ref = ? AND purpose = 'feed'",
+        (_stored_label(label), user_id, feed_ref),
+    )
+
+
 def restore_alias(
     conn: sqlite3.Connection, config: Config, user_id: str, alias_id: int,
 ) -> bool:
     """Take mail at ``user_id``'s revoked alias again; False when it is not theirs
-    or is not revoked. Raises :class:`AliasRefused` on a signup alias, over the
-    user's limit, and with catch-all mode off."""
+    or is not revoked. Raises :class:`AliasRefused` on a signup alias, on a feed
+    address whose source is gone, over the user's limit, and with catch-all mode off."""
     require_catchall(config)
     _refuse_signup(conn, user_id, alias_id)
+    alias = get_own_alias_by_id(conn, user_id, alias_id)
     limit = config.email.alias.max_aliases_per_user
     revoked = "FROM email_aliases WHERE id = ? AND user_id = ? AND status = 'revoked'"
     cursor = conn.execute(
@@ -371,10 +408,23 @@ def restore_alias(
         (alias_id, user_id, limit, user_id, limit),
     )
     if cursor.rowcount == 1:
+        # Asked after the write, whose lock keeps `alias_mail.delete_source` from
+        # its last look for live addresses until this is settled.
+        if alias is not None and alias.feed_ref and not _has_feed_source(config, alias):
+            conn.execute(
+                "UPDATE email_aliases SET status = 'revoked', revoked_at = ? WHERE id = ?",
+                (alias.revoked_at, alias.id))
+            raise AliasRefused("feed_gone", "the feeds this address was for have been removed")
         return True
     if conn.execute(f"SELECT 1 {revoked}", (alias_id, user_id)).fetchone():
         raise _over_limit(user_id, limit)
     return False
+
+
+def _has_feed_source(config: Config, alias: Alias) -> bool:
+    from istota.feeds.alias_mail import source_tokens
+
+    return alias.feed_ref in source_tokens(config, alias.user_id)
 
 
 def _refuse_signup(conn: sqlite3.Connection, user_id: str, alias_id: int) -> None:
@@ -428,8 +478,9 @@ def file_message(
     ).fetchone()[0]
     # Rows over the store's size are deleted, so a rate above it is never counted.
     if recent >= min(settings.max_filed_per_alias_per_hour, settings.max_filed_per_alias):
-        logger.info("Mail from %r to alias %s is over its hourly cap and was not filed",
-                    sender[:_HEADER_MAX_CHARS], alias.alias)
+        if alias.purpose != "feed":  # no log names who writes to the user's feeds
+            logger.info("Mail from %r to alias %s is over its hourly cap and was not filed",
+                        sender[:_HEADER_MAX_CHARS], alias.alias)
         return None
 
     address = _storable(parseaddr(sender)[1] or sender)[:_HEADER_MAX_CHARS]
@@ -465,6 +516,14 @@ def list_messages(
     )]
 
 
+def count_messages(conn: sqlite3.Connection, user_id: str) -> dict[int, int]:
+    """How many mails are filed under each of ``user_id``'s aliases, by alias id."""
+    return dict(conn.execute(
+        "SELECT alias_id, COUNT(*) FROM alias_messages WHERE user_id = ? GROUP BY alias_id",
+        (user_id,),
+    ).fetchall())
+
+
 def without_sign_in_mail(
     conn: sqlite3.Connection, messages: list[AliasMessage],
 ) -> list[AliasMessage]:
@@ -490,11 +549,16 @@ def message_text(body: str) -> str:
     """
     if not (_PAGE_START.match(body) and _PAGE_MARK.search(body)):
         return body
+    return _LINK.sub(lambda m: f"{m.group(1)} ({m.group(2)})", html_as_markdown(body))
+
+
+def html_as_markdown(html: str) -> str:
+    """A mail's HTML as markdown, every link exactly as it was sent: one that
+    confirms something may count the click on its redirect."""
     from istota.briefings.sources._html import html_to_markdown
 
     # Under another name, as the converter searches the whole body once for each `<img`.
-    text = html_to_markdown(re.sub(r"<(?=/?img)", "<x-", body, flags=re.I), max_links=0, curate=False)
-    return _LINK.sub(lambda m: f"{m.group(1)} ({m.group(2)})", text)
+    return html_to_markdown(re.sub(r"<(?=/?img)", "<x-", html, flags=re.I), max_links=0, curate=False)
 
 
 def get_message(conn: sqlite3.Connection, user_id: str, message_id: int) -> AliasMessage | None:

@@ -1,7 +1,7 @@
 ---
 name: feeds
-triggers: [feed, feeds, rss, subscribe, subscription, add feed, remove feed, unsubscribe, opml, newsletter, newsletters, gmail label]
-description: Native RSS/Atom/Tumblr/Are.na feed manager (in-tree), which also reads the mail under a Gmail label as feeds
+triggers: [feed, feeds, rss, subscribe, subscription, add feed, remove feed, unsubscribe, opml, newsletter, newsletters, gmail label, address for newsletters, mail folder]
+description: Native RSS/Atom/Tumblr/Are.na feed manager (in-tree), which also reads mail as feeds: under a Gmail label, sent to an address made for it, or in a mail account folder
 cli: true
 companion_skills: [untrusted_input]
 env: [{"var":"FEEDS_USER","from":"user_id"},{"var":"TUMBLR_API_KEY","from":"secret","service":"feeds","key":"tumblr_api_key","sensitive":true,"fallback_var":"TUMBLR_API_KEY"}]
@@ -9,19 +9,19 @@ egress: local
 ---
 # Feeds (native)
 
-Manage RSS/Atom/Tumblr/Are.na feed subscriptions, and the mail under a Gmail label (newsletters, bug reports, notices), through the in-tree feeds module. Subscriptions, categories, entries and read state live in a per-user SQLite database the CLI opens for you; exports and other files stay under `{workspace}/{BOT_DIR}/feeds/`. The database itself is on local disk outside your sandbox: go through this CLI, there is nothing to read directly.
+Manage RSS/Atom/Tumblr/Are.na feed subscriptions, and mail read as feeds (newsletters, bug reports, notices), through the in-tree feeds module. Subscriptions, categories, entries and read state live in a per-user SQLite database the CLI opens for you; exports and other files stay under `{workspace}/{BOT_DIR}/feeds/`. The database itself is on local disk outside your sandbox: go through this CLI, there is nothing to read directly.
 
 ## CLI
 
 Run `istota-skill feeds --help` for the live list. Output is JSON.
 
 ```bash
-istota-skill feeds list                                  # List feeds, and Gmail labels under `sources`
+istota-skill feeds list                                  # List feeds, and the mail read as feeds under `sources`
 istota-skill feeds categories                            # List categories
 istota-skill feeds entries [--status unread|read|removed] [--feed-id N] [--category SLUG] [--limit N] [--offset N] [--after-value V --after-id N]
 istota-skill feeds add --url URL [--title T] [--category SLUG] [--poll-interval-minutes N] [--group-by sender|label]
 istota-skill feeds remove --url URL                      # or --id N
-istota-skill feeds mail-feeds list                       # Feeds of the Gmail labels, removed ones too
+istota-skill feeds mail-feeds list                       # The feeds made from mail, removed ones too
 istota-skill feeds mail-feeds restore --id N
 istota-skill feeds mail-feeds merge --id N --into M
 istota-skill feeds mail-feeds split --id N --match-text TEXT --title T
@@ -46,28 +46,38 @@ Pass `--title` only when the user gave one. Without it the feed's own title is u
 - `https?://...`: RSS/Atom feed (parsed via `feedparser`).
 - `tumblr:USERNAME`: Tumblr blog via the API v2 provider.
 - `arena:CHANNEL_SLUG`: Are.na channel via the Are.na API provider.
-- `gmail:LABEL`: the mail under one of the user's own Gmail labels, as a feed for each sender or one for the label (below).
+- `gmail:LABEL`, `alias:NAME`, `imap:ACCOUNT/FOLDER`: mail, as a feed for each sender or one for all of it (below).
 
 Both OPML paths are host paths and must be **inside your own workspace**: `$NEXTCLOUD_MOUNT_PATH/Users/$ISTOTA_USER_ID/...`. Anywhere else is refused and nothing is read or written.
 
-OPML imports automatically rewrite bridger URLs (`http://127.0.0.1:8900/{provider}/{id}/feed.xml`) to the bare `{provider}:{id}` form so old exports import cleanly on fresh machines. A Gmail label is exported and imported as `gmail:LABEL`; its settings, removals, merges, splits and titles are not in the file.
+OPML imports automatically rewrite bridger URLs (`http://127.0.0.1:8900/{provider}/{id}/feed.xml`) to the bare `{provider}:{id}` form so old exports import cleanly on fresh machines. A Gmail label is exported and imported as `gmail:LABEL`; its settings, removals, merges, splits and titles are not in the file. Addresses and mail account folders are never in an export, which names them in `sources_left_out`, and an import skips them and counts them in `feeds_skipped`.
 
-## Gmail labels
+## Mail as feeds
 
-`feeds add --url "gmail:LABEL" --category SLUG` adds a label, whose feeds go in that category. It takes no `--title`. `--group-by` says how feeds are made:
+Three kinds of mail can be read as feeds. Each is a source, and `feeds list` has them under `sources`, with `kind`:
+
+- `gmail:LABEL`: the mail under one of the user's own Gmail labels. Google has to be connected with Gmail access, in Settings.
+- `alias:NAME`: the mail to an address that Istota makes for it. Adding one makes the address, so nothing has to be connected. `NAME` is what the user calls it, up to 60 characters. Use it when the user wants a new address to subscribe with.
+- `imap:ACCOUNT/FOLDER`: one folder of a mail account the user connected, such as `imap:work/INBOX/Newsletters`. `ACCOUNT` is the slug from `istota-skill email accounts`, and the folder is named as `istota-skill email folders --account ACCOUNT` prints it.
+
+`feeds add --url "alias:Newsletters" --category SLUG` adds one, whose feeds go in that category. None takes `--title`, and an address takes no `--poll-interval-minutes`. `--group-by` says how feeds are made:
 
 - `sender` (the default): one for each sender or mailing list, a new one with its first mail. For newsletters.
-- `label`: one for the whole label, named after it. For mail on one subject from many people, such as bug reports. `entries` has the sender of each post as `author`.
+- `label`: one for all mail of the source, named after it. For mail on one subject from many people, such as bug reports. `entries` has the sender of each post as `author`.
 
-An existing label's grouping is changed on the feed settings page. Only mail under the label is read, and nothing in Gmail changes. Google has to be connected with Gmail access, in Settings.
+Tell the user when you add one: what arrives there becomes part of their feeds, so any task that can read feeds can read it, also one that cannot read their mail. Nothing changes in Gmail or in the mail account.
 
-Tell the user when you add one: what is under the label becomes part of their feeds, so any task that can read feeds can read it, also one that cannot read their mail.
-
-- A new label is read by the next scheduled run, within about five minutes. `feeds poll` does not read labels and lists them as `scheduled`. `feeds refresh` makes them due.
-- `feeds list` has the labels under `sources`. When one cannot be read, `last_error` says why.
-- `feeds remove --url gmail:LABEL` deletes the label's feeds with all stored issues. `feeds remove --id N` on one of its feeds deletes that feed and leaves out its later mail. The mail stays in Gmail in both cases.
-- Sign-in mail and receipts are left out, by their subject. If a mail the user expects is missing, that can be why. Only the user can turn either filter off, on the feed settings page.
+- A label or a folder is read by the next scheduled run, within about five minutes, and the first time it takes in the last 30 days, up to 100 mails. `feeds poll` does not read mail and lists its sources as `scheduled`. `feeds refresh` makes them due. When one cannot be read, `last_error` in `feeds list` says why.
+- `feeds remove --url URL` deletes a source's feeds with all stored posts, and the mail of a label or a folder stays where it is. For an address it also turns every address of the source off for good, and mail to them is thrown away. Do that only when the user asks for it. `feeds remove --id N` on one feed of a source deletes that feed and leaves out its later mail.
+- Sign-in mail and receipts become no posts, by their subject. If a mail the user expects is missing, that can be why. Only the user can turn either filter off, on the feed settings page. How an existing source makes feeds is changed there too.
 - Attached files are not in the posts.
+
+For an address, with `alias:`:
+
+- The answer has the new address in `source.addresses`. Give it to the user. `feeds list` has all that are in use. One task may make only a few (`reason: "alias_mint_limit"`), so do not make one to try it out, and write the command as shown, with `add` first and `--url` in full.
+- `reason: "catchall_off"` means that this server makes no addresses. Tell the user so and do not retry.
+- Sign-in mail, receipts and mail that asks to confirm a subscription are held for the user and not thrown away. `held` counts them for each address, `istota-skill email alias inbox ADDRESS` reads them, and the user finds them in Settings, Email, Aliases. They get a notification for a confirmation or a sign-in mail. Do not open a link in held mail yourself: the user decides.
+- A mail arrives by itself and is a post some minutes later. When the user wants to replace an address, they make another on the feed settings page and turn the old one off there. The feeds stay.
 
 The `mail-feeds` verbs take the ids of `mail-feeds list`, which are not feed ids:
 

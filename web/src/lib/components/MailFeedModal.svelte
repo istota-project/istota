@@ -18,7 +18,7 @@
     mode: MailFeedMode;
     sourceId: number;
     mailFeed: MailFeed;
-    /** The other feeds of the label, by id. */
+    /** The other feeds of the source, by id. */
     mergeOptions: SelectOption[];
     categoryOptions: SelectOption[];
     onSaved: (source: FeedSource) => void;

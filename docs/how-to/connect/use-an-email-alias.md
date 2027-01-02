@@ -8,6 +8,8 @@ This guide shows you how to give a shop, a site or a newsletter a mail address o
 
 An alias is a random address, such as `k7m2q9x4t8wd@bot.example.com`. It does not say who you are or what it is for. If one is sold or lost, you turn that one off, and no other address changes.
 
+For newsletters you want to read in your feeds, [make an address in the feed settings](../records/follow-feeds.md#give-newsletters-an-address-of-their-own). It is an alias too, and its mail becomes posts.
+
 You need an install with [a domain of its own](set-up-the-bot-mailbox.md#give-the-bot-a-domain-of-its-own). If there is no Aliases card in Settings > Email, yours has none. Ask your operator.
 
 ## Know what an alias does
@@ -50,6 +52,8 @@ This works only if your operator allows it. If not, the bot says so and sends no
 1. In Settings > Email, find the alias. Choose Turn off in its menu.
 
 New mail to it is thrown away from then on. What was stored stays readable, under "Turned off", and nobody else ever gets the address. Turn on in the same menu brings it back. Mail that came in between is lost.
+
+An address with a Feeds mark belongs to your feeds. Its menu leads to the feed settings, where you can make another in its place.
 
 An alias with a Credential mark belongs to an account that the bot opened. It has no Turn off. It ends when you [remove the credential](add-a-credential.md).
 

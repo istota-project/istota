@@ -1,9 +1,10 @@
-"""Tests for the legacy ``feeds.toml`` → SQLite importer and the v13 and v14 schema steps."""
+"""Tests for the legacy ``feeds.toml`` → SQLite importer and the v13 to v15 schema steps."""
 
 from __future__ import annotations
 
 import logging
 import sqlite3
+from contextlib import closing
 from datetime import datetime, timezone
 
 import pytest
@@ -784,3 +785,31 @@ class TestSchemaV14:
             feeds_db._migrate_v13_to_v14(conn)
             conn.commit()
         assert _schema(path) == before
+
+
+def test_schema_v15_keeps_what_was_queued(tmp_path):
+    """A queued Gmail message has its id and no payload, and is read as before."""
+    path, fresh = tmp_path / "feeds.db", tmp_path / "fresh.db"
+    now = datetime(2026, 5, 3, tzinfo=timezone.utc)
+    feeds_db.init_db(path)
+    with feeds_db.connect(path) as conn:
+        source = sources.add_source(conn, "gmail:Newsletters")
+        sources.queue_messages(conn, source.id, ["18c0", "18c1"], now=now)
+        sources.count_failed_attempt(conn, source.id, "18c0", max_attempts=3)
+        conn.commit()
+    with closing(sqlite3.connect(path)) as conn:
+        conn.execute("ALTER TABLE feed_source_queue DROP COLUMN payload")
+        conn.execute("UPDATE schema_meta SET value = '14' WHERE key = 'version'")
+        conn.commit()
+
+    feeds_db.init_db(path)
+    with feeds_db.connect(path) as conn:
+        # A second process that read version 14 too.
+        feeds_db._migrate_v14_to_v15(conn)
+        conn.commit()
+        rows = conn.execute(
+            "SELECT message_id, attempts, payload FROM feed_source_queue ORDER BY message_id")
+        assert [tuple(r) for r in rows] == [("18c0", 1, None), ("18c1", 0, None)]
+        assert sources.next_queued(conn, source.id, limit=5) == ["18c1", "18c0"]
+    feeds_db.init_db(fresh)
+    assert _schema(path) == _schema(fresh)

@@ -38,8 +38,27 @@ function linkText(url: URL): string {
   return text.length > chars ? `${text.slice(0, chars)}…` : text;
 }
 
-/** A mail's text split around its http and https links, for text nodes and anchors. */
+/** A link of a held mail, which the server files as `[label](address)`. Its label has
+ *  no square brackets and its address neither spaces nor parentheses. */
+const LABELLED_LINK = /\[([^[\]\n]+)\]\((https?:\/\/[^\s()]+)\)/gi;
+
+/** A mail's text split around its http and https links, for text nodes and anchors.
+ *  A labelled link keeps its label as plain text, beside the host it opens. */
 export function mailTextParts(text: string): TextPart[] {
+  const parts: TextPart[] = [];
+  let at = 0;
+  for (const match of text.matchAll(LABELLED_LINK)) {
+    const url = webAddress(match[2]);
+    if (!url) continue;
+    parts.push(...bareLinkParts(text.slice(at, match.index)));
+    parts.push({ text: `${match[1]} (` }, { text: linkText(url), href: url.href }, { text: ')' });
+    at = match.index + match[0].length;
+  }
+  parts.push(...bareLinkParts(text.slice(at)));
+  return parts;
+}
+
+function bareLinkParts(text: string): TextPart[] {
   const parts: TextPart[] = [];
   let at = 0;
   for (const link of findLinks(text)) {

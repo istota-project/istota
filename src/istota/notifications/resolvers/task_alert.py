@@ -47,6 +47,8 @@ Each producer writes here under its own key:
                                      not list them
 ``alias-mail:{message}:{service}``   mail filed under one of the user's
                                      alias addresses, one row for each
+``alias-held:{source}``              mail to an address for feeds that needs
+                                     the user, one row for each source
 ``mail-note:{task_id}``              the note about a mail to an account
                                      nobody reads, for its keepers
                                      (``notifications.keepers``)
@@ -79,7 +81,7 @@ deferred-alert producer reads a JSON file the model wrote *from inside the
 sandbox*. A `link` is rendered into an anchor, where a text-node rule buys
 nothing and a ``javascript:`` or off-origin URL sails through. So nothing stored
 is ever read as one, and `resolve` returns an empty action tuple for every row
-of this source. The exception is an ``alias-mail:`` row: :func:`_alias_link`
+of this source. The exception is an ``alias-mail:`` or ``alias-held:`` row: :func:`_alias_link`
 makes its link on read, a fixed path and the integer ``alias_id`` out of
 ``params``, and no link for any other value. The daemon writes both the key and
 the id; a deferred alert's key always begins with ``task:``.
@@ -120,6 +122,7 @@ still ``danger``, and still pushed.
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import re
 from typing import TYPE_CHECKING
@@ -519,6 +522,15 @@ def alias_mail_key(service: str, message_id: int) -> str:
     return f"{_ALIAS_MAIL}{int(message_id)}:{_slug(service, limit=64)}"
 
 
+_ALIAS_HELD = "alias-held:"
+
+
+def feed_mail_key(feed_ref: str | None) -> str:
+    """One per source (`feeds.alias_mail`), by a digest of its token, since the
+    store logs the key of a row it cannot write."""
+    return f"{_ALIAS_HELD}{hashlib.sha256((feed_ref or '').encode()).hexdigest()[:16]}"
+
+
 # --- the write path ------------------------------------------------------
 
 
@@ -626,8 +638,16 @@ ALIAS_BOUNCE_PUSH = (
     "A mail server reports on a mail sent from that address. The report was kept, and your "
     "notifications in the web app show it."
 )
+FEED_MAIL_PUSH = (
+    "It was kept and is not one of your posts. Your notifications in the web app open it."
+)
 _ALIAS_NAME_CHARS = 60
 _ALIAS_QUOTE_CHARS = 200
+
+
+def _quoted(text: str | None) -> str:
+    """One line, so that a subject cannot write a second "From:"."""
+    return " ".join(flatten_body(text).split())[:_ALIAS_QUOTE_CHARS]
 
 
 def write_alias_mail(
@@ -643,17 +663,13 @@ def write_alias_mail(
     ``undelivered`` is a mail server's report on a mail the owner sent as the
     alias, which says so instead of announcing new mail.
     """
-    def quoted(text: str | None) -> str:
-        # One line, so that a subject cannot write a second "From:".
-        return " ".join(flatten_body(text).split())[:_ALIAS_QUOTE_CHARS]
-
     name = (flatten(alias.label) or flatten(alias.service))[:_ALIAS_NAME_CHARS].strip()
     if sign_in:
         lines = ["It has to do with a sign-in mail of Istota's own, so it is not quoted here."]
     else:
         lines = [
-            f"From: {quoted(message.sender_email) or 'unknown sender'}",
-            f"Subject: {quoted(message.subject) or 'none'}",
+            f"From: {_quoted(message.sender_email) or 'unknown sender'}",
+            f"Subject: {_quoted(message.subject) or 'none'}",
         ]
     if undelivered:
         lines.insert(0, f"A mail sent from your alias address {alias.alias} was not delivered, or not yet.")
@@ -667,6 +683,21 @@ def write_alias_mail(
         body="\n".join(lines), severity="info",
         params={"alias_id": alias.id, "message_id": message.id},
     ), ALIAS_BOUNCE_PUSH if undelivered else ALIAS_MAIL_PUSH)
+
+
+def write_feed_mail(
+    conn: "sqlite3.Connection", alias: "Alias", message: "AliasMessage", *, source_name: str,
+) -> "RaiseResult | None":
+    """Tell a user of mail to an address for feeds that was held for them: a
+    subscription to confirm, or a sign-in mail. As in :func:`write_alias_mail`,
+    the subject is in the row and not in the push.
+    """
+    return _common.pushing_only(write(
+        conn, alias.user_id, dedup_key=feed_mail_key(alias.feed_ref),
+        title=f"Mail for {flatten(source_name)[:_ALIAS_NAME_CHARS].strip()} needs you",
+        body=_quoted(message.subject) or "It has no subject.", severity="info",
+        params={"alias_id": alias.id, "message_id": message.id},
+    ), FEED_MAIL_PUSH)
 
 
 def merge_param_list(
@@ -774,7 +805,7 @@ def _alias_link(row: "NotificationRow") -> str | None:
     The one link of this source, so it takes nothing from the row but an integer.
     """
     alias_id = row.params.get("alias_id") if isinstance(row.params, dict) else None
-    if not (row.dedup_key or "").startswith(_ALIAS_MAIL) or type(alias_id) is not int or alias_id < 1:
+    if not (row.dedup_key or "").startswith((_ALIAS_MAIL, _ALIAS_HELD)) or type(alias_id) is not int or alias_id < 1:
         return None
     return f"/settings/email/open/{alias_id}"
 

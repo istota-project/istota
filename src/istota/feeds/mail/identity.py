@@ -161,6 +161,27 @@ _PAYMENT_FAILED_RE = re.compile(
 )
 
 
+_CONFIRMATION_SUBJECT_RE = re.compile(
+    rf"^(?:please,? )?(?:confirm|verify|activate|complete) your {_NAME}"
+    r"(?:subscription|sign[- ]?up|registration|e-?mail)\b"
+)
+
+
+def is_confirmation(headers: Headers) -> bool:
+    """Whether this asks its reader to confirm a subscription or an address.
+
+    By the subject alone, and in English only. Asked before :func:`skip_reason`,
+    which passes all mail with a ``List-Id``, as many of these have.
+    """
+    return bool(_CONFIRMATION_SUBJECT_RE.search(_bare_subject(headers)))
+
+
+def _bare_subject(headers: Headers) -> str:
+    """The start of the subject in lower case, without "Re:" and "[List]"."""
+    subject = _first(headers, "subject")[:_SUBJECT_MAX_CHARS].lower()
+    return _SUBJECT_PREFIX_RE.sub("", subject)
+
+
 def skip_reason(
     headers: Headers, *, skip_auth: bool = True, skip_transactional: bool = True,
 ) -> str | None:
@@ -170,8 +191,7 @@ def skip_reason(
     any service, since a task that may read feeds could otherwise read a login
     link. Istota's own is left out before this is asked (``mail.marks``).
     """
-    subject = _first(headers, "subject")[:_SUBJECT_MAX_CHARS].lower()
-    subject = _SUBJECT_PREFIX_RE.sub("", subject)
+    subject = _bare_subject(headers)
     if skip_transactional and _PAYMENT_FAILED_RE.search(subject):
         return SKIP_TRANSACTIONAL
     if _list_id(headers)[0]:

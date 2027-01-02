@@ -11,7 +11,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
 from istota.lib.addresses import addresses_in_text
@@ -20,6 +20,9 @@ from istota.lib.retry_after import retry_after_from_headers as _retry_after_from
 from istota.lib.web_url import safe_http_url
 from istota.sandbox.vpn_route import VpnRoute
 
+if TYPE_CHECKING:
+    from istota.config import Config
+
 
 # URL-scheme prefixes that bypass the RSS poller and route to native API
 # providers instead. These are the same identifiers rss-bridger used; on
@@ -27,12 +30,21 @@ from istota.sandbox.vpn_route import VpnRoute
 # to ``{provider}:{id}`` so old exports import cleanly on fresh machines.
 PROVIDER_SCHEMES = ("tumblr:", "arena:")
 
-# ``gmail:<label>`` is not in the list above: it names a row in
-# ``feed_sources``, which makes feeds, and never a feed itself.
+# These are not in the list above: each names a row in ``feed_sources``, which
+# makes feeds, and never a feed itself. ``gmail:<label>`` is a Gmail label,
+# ``alias:<name>`` the mail to an address of Istota's that the user gives out and
+# ``imap:<account id>/<folder>`` a folder of a mail account the user connected.
 GMAIL_SOURCE_SCHEME = "gmail:"
-# ``gmail-feed:<id>`` is the stored URL of one such feed. Only
-# ``feeds/sources.py`` writes it; no user may name one.
-MAIL_FEED_SCHEME = "gmail-feed:"
+ALIAS_SOURCE_SCHEME = "alias:"
+IMAP_SOURCE_SCHEME = "imap:"
+_SOURCE_SCHEMES = (GMAIL_SOURCE_SCHEME, ALIAS_SOURCE_SCHEME, IMAP_SOURCE_SCHEME)
+# The stored URL of a feed a source made, by its ``mail_feeds`` id: the first
+# for a label, the second for any other source. Only ``feeds/sources.py``
+# writes one; no user may name one.
+GMAIL_FEED_SCHEME = "gmail-feed:"
+MAIL_FEED_SCHEME = "mail-feed:"
+
+MAX_ALIAS_SOURCE_NAME_CHARS = 60
 
 # How a source's mail is made into feeds: one for each sender or mailing list,
 # or one for all of it.
@@ -58,6 +70,8 @@ _SOURCE_TYPE_POLL_DEFAULTS: dict[str, int] = {
     "tumblr": 60,
     "arena": 60,
     "gmail": DEFAULT_SOURCE_POLL_INTERVAL_MINUTES,
+    "alias": DEFAULT_SOURCE_POLL_INTERVAL_MINUTES,
+    "imap": DEFAULT_SOURCE_POLL_INTERVAL_MINUTES,
 }
 
 
@@ -262,6 +276,14 @@ class GmailAccess:
     refused: str | None = None
 
 
+@dataclass(frozen=True)
+class MailAccountAccess:
+    """What the daemon gave one scheduled run for a mail account: the ``imap``
+    block of ``mail.accounts.login_blocks``, or the reason there is none."""
+    imap: dict | None = field(default=None, repr=False)
+    refused: str | None = None
+
+
 @dataclass
 class FeedsContext:
     """Per-user runtime handle for the feeds module.
@@ -281,7 +303,11 @@ class FeedsContext:
     ``private_hosts`` is what ``[private_hosts]`` grants to ``feeds``: the only
     hosts an RSS fetch may reach on a non-public address. ``vpn`` is the hosts
     every kind of feed is read through the VPN from. ``gmail`` is set in the
-    scheduler's own poll while a source is due, and nowhere else.
+    scheduler's own poll while a Gmail source is due, and nowhere else, and so is
+    ``mail_accounts``, by account id, while a folder is. ``mail_private_hosts`` is
+    what ``[private_hosts]`` grants to ``mail_accounts``. ``config`` is for the
+    CLI's commands on addresses and mail accounts, which are in the framework
+    database; the standalone CLI has none, and neither kind.
     """
     user_id: str
     data_dir: Path
@@ -291,6 +317,9 @@ class FeedsContext:
     private_hosts: list[str] = field(default_factory=list)
     vpn: VpnRoute = VpnRoute()
     gmail: GmailAccess | None = None
+    mail_accounts: dict[int, MailAccountAccess] | None = None
+    mail_private_hosts: list[str] = field(default_factory=list)
+    config: Config | None = field(default=None, repr=False)
 
     def ensure_dirs(self) -> None:
         """Create the data dir and the SQLite parent dir."""
@@ -306,7 +335,7 @@ class FeedRecord:
     title: str | None
     site_url: str | None
     category_id: int | None
-    source_type: str            # 'rss' | 'tumblr' | 'arena' | 'gmail'
+    source_type: str            # 'rss' | 'tumblr' | 'arena' | 'gmail' | 'alias' | 'imap'
     etag: str | None
     last_modified: str | None
     last_fetched_at: str | None
@@ -334,11 +363,20 @@ class FeedRecord:
 
 @dataclass
 class SourceRecord:
-    """A row from the ``feed_sources`` table, field for column."""
+    """A row from the ``feed_sources`` table, field for column.
+
+    For an address ``label_name`` is the source's name, ``label_id`` the token
+    its address is found by, and the cursor columns (``mailbox``,
+    ``history_id``, ``last_read_at``) stay None.
+
+    For a folder ``label_name`` is the folder, ``label_id`` is
+    :func:`imap_label_id`'s, ``mailbox`` is the sign-in name and the server, and
+    ``history_id`` is ``<UIDVALIDITY>:<the UID to read from>``.
+    """
     id: int
-    url: str                    # gmail:<label name as added>
-    provider: str               # 'gmail'
-    label_id: str | None        # None until a poll has resolved the name
+    url: str                    # gmail:<label as added>, alias:<name>, imap:<account id>/<folder>
+    provider: str               # 'gmail' | 'alias' | 'imap'
+    label_id: str | None        # None until a poll has resolved a label's name
     label_name: str
     mailbox: str | None
     category_id: int | None
@@ -514,19 +552,23 @@ def detect_source_type(url: object) -> str:
         return "tumblr"
     if lo.startswith("arena:"):
         return "arena"
-    if lo.startswith((GMAIL_SOURCE_SCHEME, MAIL_FEED_SCHEME)):
+    if lo.startswith((GMAIL_SOURCE_SCHEME, GMAIL_FEED_SCHEME)):
         return "gmail"
+    if lo.startswith((ALIAS_SOURCE_SCHEME, MAIL_FEED_SCHEME)):
+        return "alias"
+    if lo.startswith(IMAP_SOURCE_SCHEME):
+        return "imap"
     return "rss"
 
 
 def is_source_url(url: object) -> bool:
     """Whether this names a source, which makes feeds, rather than a feed."""
-    return _as_text(url).lower().startswith(GMAIL_SOURCE_SCHEME)
+    return _as_text(url).lower().startswith(_SOURCE_SCHEMES)
 
 
 def is_mail_feed_url(url: object) -> bool:
     """Whether this is the stored URL of a feed a source made."""
-    return _as_text(url).lower().startswith(MAIL_FEED_SCHEME)
+    return _as_text(url).lower().startswith((GMAIL_FEED_SCHEME, MAIL_FEED_SCHEME))
 
 
 def parse_gmail_source(value: object) -> str:
@@ -534,7 +576,7 @@ def parse_gmail_source(value: object) -> str:
 
     Raises ``ValueError``, with text for the user, when it names none.
     """
-    if not is_source_url(value):
+    if not _as_text(value).lower().startswith(GMAIL_SOURCE_SCHEME):
         raise ValueError("A Gmail source is written gmail:<label>.")
     label = _as_text(value)[len(GMAIL_SOURCE_SCHEME):].strip()
     if not label:
@@ -545,6 +587,62 @@ def parse_gmail_source(value: object) -> str:
             "that labels their mail."
         )
     return label
+
+
+def parse_alias_source(value: object) -> str:
+    """The name in ``alias:<name>``. Raises ``ValueError``, with text for the
+    user, for one that will not do."""
+    if not _as_text(value).lower().startswith(ALIAS_SOURCE_SCHEME):
+        raise ValueError("An address for feeds is written alias:<name>.")
+    name = _as_text(value)[len(ALIAS_SOURCE_SCHEME):].strip()
+    if not name:
+        raise ValueError("Give the address a name, for example Projects.")
+    if len(name) > MAX_ALIAS_SOURCE_NAME_CHARS:
+        raise ValueError(
+            f"A name has at most {MAX_ALIAS_SOURCE_NAME_CHARS} characters."
+        )
+    if name.splitlines() != [name] or any(ord(ch) < 0x20 for ch in name):
+        raise ValueError("A name is one line of text.")
+    if addresses_in_text(name) == [name.lower()]:
+        raise ValueError("Give a name, not an email address. The address is made for you.")
+    return name
+
+
+def imap_label_id(account_id: int, folder: str) -> str:
+    """What a folder's source is found by, in ``feed_sources.label_id``."""
+    return f"{account_id}:{folder}"
+
+
+def parse_imap_label_id(value: object) -> tuple[int, str] | None:
+    """The account id and the folder of :func:`imap_label_id`, or ``None``."""
+    return _account_and_folder(value, ":")
+
+
+def _account_and_folder(value: object, separator: str) -> tuple[int, str] | None:
+    account, _, folder = str(value).partition(separator)
+    # No longer than an id can be in SQLite.
+    if not (account.isascii() and account.isdigit() and len(account) <= 18 and folder):
+        return None
+    return int(account), folder
+
+
+def parse_imap_source(value: object) -> tuple[int, str]:
+    """The account id and the folder in ``imap:<account id>/<folder>``.
+
+    Raises ``ValueError``, with text for the user, for one that will not do.
+    """
+    from istota.mail.accounts import validate_folder
+
+    text = _as_text(value)
+    if not text.lower().startswith(IMAP_SOURCE_SCHEME):
+        raise ValueError("A folder is written imap:<account>/<folder>.")
+    found = _account_and_folder(text[len(IMAP_SOURCE_SCHEME):], "/")
+    if found is None:
+        raise ValueError("Give a mail account and one of its folders.")
+    account_id, folder = found
+    folder = validate_folder(folder)
+    # The one name RFC 3501 reads in any case.
+    return account_id, "INBOX" if folder.upper() == "INBOX" else folder
 
 
 # Neither identifier can hold a query or a fragment, and neither marker is
@@ -628,6 +726,11 @@ def normalize_feed_url(url: object) -> str:
     if is_source_url(text):
         # Ahead of the identifier rule, which cuts at "?", "#" and "/".
         try:
+            if detect_source_type(text) == "alias":
+                return f"{ALIAS_SOURCE_SCHEME}{parse_alias_source(text)}"
+            if detect_source_type(text) == "imap":
+                account_id, folder = parse_imap_source(text)
+                return f"{IMAP_SOURCE_SCHEME}{account_id}/{folder}"
             return f"{GMAIL_SOURCE_SCHEME}{parse_gmail_source(text)}"
         except ValueError:
             return ""

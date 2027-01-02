@@ -30,6 +30,7 @@ def synthesize_feeds_context(
     tumblr_api_key: str = "",
     private_hosts: list[str] | None = None,
     vpn: VpnRoute | None = None,
+    mail_private_hosts: list[str] | None = None,
 ) -> FeedsContext:
     """Build a :class:`FeedsContext` rooted at a workspace dir.
 
@@ -55,4 +56,5 @@ def synthesize_feeds_context(
         workspace_root=workspace_root,
         private_hosts=list(private_hosts or []),
         vpn=vpn or VpnRoute(),
+        mail_private_hosts=list(mail_private_hosts or []),
     )

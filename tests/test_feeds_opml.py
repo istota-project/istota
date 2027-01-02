@@ -200,13 +200,17 @@ class TestGmailLabels:
         with feeds_db.connect(ctx.db_path) as conn:
             assert len(sources.list_sources(conn)) == 1
 
-    def test_what_names_no_label_is_skipped_and_the_rest_imported(self, tmp_path):
+    def test_what_cannot_be_imported_is_skipped_and_the_rest_imported(self, tmp_path):
         ctx = self._ctx(tmp_path)
         result = import_opml(ctx, """<opml version="2.0"><body>
           <outline type="rss" text="a" xmlUrl="gmail-feed:3"/>
           <outline type="rss" text="b" xmlUrl="gmail:"/>
           <outline type="rss" text="c" xmlUrl="gmail:harbour@example.com"/>
+          <outline type="rss" text="d" xmlUrl="alias:Projects"/>
+          <outline type="rss" text="e" xmlUrl="imap:1/Newsletters"/>
+          <outline type="rss" text="f" xmlUrl="imap:work/Newsletters"/>
+          <outline type="rss" text="g" xmlUrl="mail-feed:4"/>
           <outline type="rss" text="Example" xmlUrl="https://example.com/feed.xml"/>
         </body></opml>""")
-        assert (result.feeds_added, result.feeds_skipped) == (1, 3)
+        assert (result.feeds_added, result.feeds_skipped) == (1, 7)
         assert self._state(ctx) == ([], [("https://example.com/feed.xml", "Example", None)])

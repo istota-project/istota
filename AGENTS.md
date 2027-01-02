@@ -45,7 +45,7 @@ Subsystems:
 - `briefings.md` — personal/group briefings, source grants, common editions and delivery, All users/default/publisher migration, shared blocks and HTML email
 - `health.md` — health module schema, documents store, OCR/explainer, serialisers, surfaces
 - `location.md` — GPS pings, place detection, visits, Overland/Garmin ingest
-- `feeds.md` — native RSS/Atom/Tumblr/Are.na poller, per-user SQLite, image dedupe, and the mail under a Gmail label
+- `feeds.md` — native RSS/Atom/Tumblr/Are.na poller, per-user SQLite, image dedupe, and mail as feeds: a Gmail label, an address made for it, a folder of a mail account
 - `reading.md` — the reading engine: somebody else's HTML as posts and mail, the profiles, quoted history, who decides the pictures, a mail as its sender designed it and what confines it, and the reading preferences
 - `wallet.md` — payment cards, purchase approval, private checkout fills and static-card limits
 - `money.md` — quarterly tax estimator, portfolio snapshots, classifications
@@ -350,10 +350,15 @@ src/istota/
 │   └── unix_connect.py   # Connecting to a Unix socket without following a symlink at its leaf → leaf-modules.md
 ├── briefings/            # Personal/group briefings — source grants, generation, edition/delivery ledger, reader/settings routes (group operations in `group_service.py`, HTTP-free, so a skill CLI can call them) and migration → briefings.md
 ├── feeds/                # Native RSS/Atom/Tumblr/Are.na — poller, SQLite, routes, OPML, image_dedupe
-│   ├── sources.py        # A Gmail label as a source of many feeds, or of one: the store, the queue and cursor, routing, and remove/restore/merge/split; never commits → feeds.md
+│   ├── sources.py        # A Gmail label, an address or a mail folder as a source of many feeds, or of one: the store, the queue and cursor, routing, and remove/restore/merge/split; never commits → feeds.md
+│   ├── alias_mail.py     # An address whose mail is read as feeds: making, replacing and removing it across two databases, and what the mail poller does with its mail → feeds.md
 │   ├── gmail_access.py   # Whether a user's Gmail may be read, and the token for it, which leaves the poll and the web process nowhere → feeds.md
+│   ├── account_access.py # How the scheduled poll signs in to a user's mail accounts, both sides of the hand-over, and why it may not → feeds.md
 │   ├── mail/identity.py  # Which feed a message belongs to, and which mail is left out → feeds.md
-│   └── providers/gmail.py  # The poll of one label: history since the cursor, then the queued messages one at a time → feeds.md
+│   ├── providers/mail_items.py  # A fetched mail filtered, cleaned and stored as an entry, whatever it came from → feeds.md
+│   ├── providers/gmail.py  # The poll of one label: history since the cursor, then the queued messages one at a time → feeds.md
+│   ├── providers/alias.py  # The poll of the mail queued for an address → feeds.md
+│   └── providers/imap.py   # The poll of the folders of a mail account: one sign-in, EXAMINE, what one server may answer, the UID cursor → feeds.md
 ├── reading/              # Somebody else's HTML made readable and safe, for feeds and mail; imports only `lib/` → reading.md
 │   ├── render.py         # The one way in: `render(Body, Options)`, cleaned by a profile and sanitized
 │   ├── profiles.py       # What a post, a newsletter and a letter each get

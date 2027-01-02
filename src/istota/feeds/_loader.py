@@ -95,6 +95,7 @@ def resolve_for_user(
         ),
         private_hosts=istota_config.feeds.private_hosts,
         vpn=istota_config.vpn.route("feeds"),
+        mail_private_hosts=istota_config.mail_accounts.private_hosts,
     )
 
 

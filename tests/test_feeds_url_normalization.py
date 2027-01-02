@@ -200,10 +200,17 @@ class TestGmailSource:
         assert not is_source_url("https://example.com/gmail:x")
         assert is_mail_feed_url("Gmail-Feed:3")
         assert not is_mail_feed_url("gmail:Newsletters")
+        assert is_source_url(" Alias:Projects") and not is_source_url("mail-feed:3")
+        assert is_mail_feed_url("Mail-Feed:3") and not is_mail_feed_url("alias:Projects")
 
     def test_both_are_of_the_gmail_type(self):
         assert detect_source_type("GMAIL:Newsletters") == "gmail"
         assert detect_source_type("gmail-feed:3") == "gmail"
+
+    def test_an_address_source_is_kept_whole(self):
+        assert normalize_feed_url(" Alias: Bugs / web? ") == "alias:Bugs / web?"
+        assert normalize_feed_url("alias:notes@example.com") == ""
+        assert detect_source_type("alias:Projects") == "alias"
 
 
 class TestThePollReachesTheRealChannel:

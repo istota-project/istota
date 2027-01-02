@@ -146,7 +146,7 @@ A refusal's `reason` goes back to the task. The common ones:
 | `vault_credential_not_present` | No stored credential of that name |
 | `vault_credential_limit` | More than `vault_fetch_limit_per_task` stored credentials read |
 | `vault_write_limit` | More than `vault_writes_per_task` requests to create a credential |
-| `alias_mint_limit` | More than `alias_mints_per_task` requests for an alias address |
+| `alias_mint_limit` | More than `alias_mints_per_task` requests for an alias address or an address for feeds |
 | `proxy_busy` | Too many connections or commands at once |
 | `request_too_large` | The request is over its size limit |
 

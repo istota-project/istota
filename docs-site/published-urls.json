@@ -457,7 +457,8 @@
     "retention",
     "content",
     "newsletters-from-gmail",
-    "gmail-labels"
+    "gmail-labels",
+    "mail-sources"
   ],
   "/development/internals/health/": [
     "storage",
@@ -736,7 +737,8 @@
     "why-mail-comes-by-label",
     "what-the-others-can-see",
     "leaving",
-    "related"
+    "related",
+    "why-only-the-mail-you-choose-is-read"
   ],
   "/explanation/location/": [
     "silence-is-not-departure",
@@ -2269,7 +2271,11 @@
     "check-that-it-worked",
     "related",
     "add-newsletters-from-gmail",
-    "read-a-gmail-label-as-feeds"
+    "read-a-gmail-label-as-feeds",
+    "give-newsletters-an-address-of-their-own",
+    "read-a-folder-of-a-mail-account-as-feeds",
+    "put-the-feeds-right",
+    "if-no-mail-comes"
   ],
   "/how-to/records/import-bank-transactions/": [
     "get-the-file",
@@ -2947,7 +2953,8 @@
     "with-the-bot",
     "used-by",
     "newsletters-from-gmail",
-    "gmail-labels"
+    "gmail-labels",
+    "mail"
   ],
   "/reference/modules/health/": [
     "who-can-see-it",

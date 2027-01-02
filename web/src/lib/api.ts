@@ -2195,7 +2195,7 @@ export async function refreshFeeds(): Promise<{
 /** Whether Istota can read the user's Gmail, by what is on record. */
 export type GmailAccess = 'ok' | 'not_connected' | 'access_not_granted' | 'reconnect_needed';
 
-/** The mail of a label that goes to one feed. Rows that share a `feed_id` were
+/** The mail of a source that goes to one feed. Rows that share a `feed_id` were
  * merged: they have one title, category and date. */
 export interface MailFeed {
   id: number;
@@ -2209,14 +2209,35 @@ export interface MailFeed {
   removed: boolean;
 }
 
-/** A feed for each sender or mailing list, or one for all mail of the label. */
+/** A feed for each sender or mailing list, or one for all mail of the source. */
 export type SourceGrouping = 'sender' | 'label';
 
-/** A Gmail label that is read into feeds. */
+/** An address of Istota's whose mail is read into feeds. */
+export interface FeedAddress {
+  /** The alias's own id, as on the Aliases card. */
+  id: number;
+  address: string;
+  status: MailAlias['status'];
+  last_received_at: string | null;
+  /** Mail filed for the user rather than posted: a confirmation above all. */
+  held: number;
+}
+
+/** Mail that is read into feeds: a Gmail label, addresses of Istota's under one
+ * name, or a folder of a connected mail account. Every kind has every field. */
 export interface FeedSource {
   id: number;
+  kind: 'gmail' | 'alias' | 'imap';
+  /** Gmail's id, and null for the other kinds. */
   label_id: string | null;
+  /** The label, the name of the address or the folder. */
   label: string;
+  /** The account of a folder, null for one that is gone and for other kinds. */
+  account: { id: number; label: string; address: string } | null;
+  folder: string | null;
+  /** The newest first, those turned off too. */
+  addresses: FeedAddress[];
+  held: number;
   category: string | null;
   poll_interval_minutes: number;
   group_by: SourceGrouping;
@@ -2232,9 +2253,25 @@ export interface FeedSource {
   feeds: MailFeed[];
 }
 
+/** A mail account that is turned on, whose folders can be read if `available`. */
+export interface FeedMailAccount {
+  id: number;
+  label: string;
+  address: string;
+  default_folder: string;
+  available: boolean;
+  /** Why not, in words for the user. */
+  reason: string;
+}
+
 export interface FeedSourcesResponse {
   access: GmailAccess;
-  /** The saved categories, which are the ones a label or mail feed can take. */
+  /** Whether this server makes addresses. */
+  aliases: 'ok' | 'catchall_off';
+  /** Whether this server reads connected mail accounts. */
+  folders: 'ok' | 'mail_accounts_disabled';
+  mail_accounts: FeedMailAccount[];
+  /** The saved categories, which are the ones a source or mail feed can take. */
   categories: { slug: string; title: string }[];
   sources: FeedSource[];
 }
@@ -2287,9 +2324,37 @@ export async function addFeedSource(
   return changeFeedSource('', 'POST', { label_id: labelId, ...settings });
 }
 
+/** An address is read as its mail arrives, so it has no interval. */
+export type FeedAddressSettings = Omit<FeedSourceSettings, 'poll_interval_minutes'> & {
+  name: string;
+};
+
+/** Makes the source and its first address, which the answer has. */
+export async function addFeedAddressSource(settings: FeedAddressSettings): Promise<FeedSource> {
+  return changeFeedSource('/alias', 'POST', settings);
+}
+
+/** No mail server is asked: a folder that does not exist is told on the source later. */
+export async function addFeedFolderSource(
+  accountId: number,
+  folder: string,
+  settings: FeedSourceSettings,
+): Promise<FeedSource> {
+  return changeFeedSource('/imap', 'POST', { account_id: accountId, folder, ...settings });
+}
+
+/** Makes another address for the source. Those it has go on working. */
+export async function addFeedAddress(sourceId: number): Promise<FeedSource> {
+  return changeFeedSource(`/${sourceId}/addresses`, 'POST');
+}
+
+export async function revokeFeedAddress(sourceId: number, aliasId: number): Promise<FeedSource> {
+  return changeFeedSource(`/${sourceId}/addresses/${aliasId}/revoke`, 'POST');
+}
+
 export async function updateFeedSource(
   id: number,
-  settings: FeedSourceSettings,
+  settings: FeedSourceSettings | FeedAddressSettings,
 ): Promise<FeedSource> {
   return changeFeedSource(`/${id}`, 'PATCH', settings);
 }
@@ -2298,7 +2363,7 @@ export async function deleteFeedSource(id: number): Promise<void> {
   await apiFetch(`/feeds/sources/${id}`, { method: 'DELETE' });
 }
 
-/** Has the next scheduled run read the label. */
+/** Has the next scheduled run read the source. */
 export async function refreshFeedSource(id: number): Promise<FeedSource> {
   return changeFeedSource(`/${id}/refresh`, 'POST');
 }
@@ -8214,8 +8279,9 @@ export interface MailAlias {
   /** What it is for, in the user's words; null when made without. */
   label: string | null;
   service: string;
-  /** `discard` keeps no mail, and `signup` belongs to a stored credential. */
-  purpose: 'notify' | 'discard' | 'signup';
+  /** `discard` keeps no mail, `signup` belongs to a stored credential, and the
+   * mail of a `feed` alias is read into the user's feeds. */
+  purpose: 'notify' | 'discard' | 'signup' | 'feed';
   status: 'reserved' | 'live' | 'revoked';
   created_at: string;
   last_received_at: string | null;

@@ -264,7 +264,8 @@ class ProcessedEmail:
     # `{user_id}@` of catch-all mode included: the gate and the budget ask for it.
     # The rest: sender_match, thread_room, discarded, quiet, auto_reply, read_error, throttled,
     # and for no user's mail (`mail.ownership.PRIVATE_ROUTES`) alias, alias_unknown,
-    # alias_revoked, alias_orphaned, alias_off, alias_throttled, reserved, own_domain, probe.
+    # alias_revoked, alias_orphaned, alias_off, alias_throttled, alias_feed_unavailable, reserved,
+    # own_domain, probe.
     # `shared` is mail to `[email] shared_address`, which every user reads.
     routing_method: str | None = None
     # The namespace `email_id` counts in; the two together are the key
@@ -12499,7 +12500,8 @@ def _migrate_notifications_push_pending(conn: sqlite3.Connection) -> None:
 
 
 def _migrate_email_aliases(conn: sqlite3.Connection) -> None:
-    """Create the alias tables on existing DBs: pure DDL, as `_migrate_notifications` is.
+    """Create the alias tables on existing DBs, or add what they lack: pure DDL, as
+    `_migrate_notifications` is.
 
     Kept in step with `schema.sql`, which has the column commentary, by
     `tests/test_mail_aliases.py`.
@@ -12511,14 +12513,19 @@ def _migrate_email_aliases(conn: sqlite3.Connection) -> None:
             status TEXT NOT NULL DEFAULT 'live', label TEXT,
             created_at TEXT DEFAULT (datetime('now')), revoked_at TEXT,
             window_opened_at TEXT, signup_task_id INTEGER, last_received_at TEXT,
-            received_count INTEGER NOT NULL DEFAULT 0,
+            received_count INTEGER NOT NULL DEFAULT 0, feed_ref TEXT,
             UNIQUE (alias), FOREIGN KEY (signup_task_id) REFERENCES tasks(id)
         )
     """)
+    # Not the tolerant `_add_columns`: the index below needs the column.
+    sqlite_util.add_columns(conn, "email_aliases", {"feed_ref": "TEXT"})
     conn.execute("CREATE INDEX IF NOT EXISTS idx_email_aliases_user ON email_aliases(user_id)")
     conn.execute(
         "CREATE UNIQUE INDEX IF NOT EXISTS idx_email_aliases_signup ON email_aliases(user_id, service) "
         "WHERE purpose = 'signup' AND status != 'revoked'"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_email_aliases_feed_ref ON email_aliases(user_id, feed_ref)"
     )
     conn.execute("""
         CREATE TABLE IF NOT EXISTS alias_messages (

@@ -151,7 +151,7 @@ See [Memory](memory.md).
 
 | Package | Purpose |
 |---|---|
-| `feeds/` | RSS, Atom, Tumblr, Are.na and the mail under a Gmail label: poller, per-user SQLite, routes, OPML |
+| `feeds/` | RSS, Atom, Tumblr, Are.na, and mail from a Gmail label, an address or a folder of a mail account: poller, per-user SQLite, routes, OPML |
 | `health/` | Body stats, lab panels, biomarker trends, Garmin sync, immunizations, medical history |
 | `location/` (+ `location/logic.py`) | GPS pings, place detection, visit logging, cluster discovery |
 | `money/` | Accounts, transactions, invoices, work log, portfolio, tax estimate |

@@ -15,8 +15,12 @@ import re
 import sqlite3
 import time
 import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from email.utils import parseaddr
+from typing import TYPE_CHECKING, NamedTuple
 
 from istota import confirmations, db
 from istota.rooms import policy as room_policy
@@ -76,6 +80,9 @@ from . import answers as email_answers
 from . import threads as email_threads
 from .mail_card import prompt_recipient_lines, received_mail_meta
 from .private_room import email_conversation_token
+
+if TYPE_CHECKING:
+    from istota.feeds.alias_mail import Received
 
 logger = logging.getLogger("istota.transport.email.inbound")
 
@@ -1326,6 +1333,28 @@ class _MessageFailed(Exception):
     """One message could not be processed. Contained; the batch continues."""
 
 
+class _FeedMailFailed(_MessageFailed):
+    """The same for mail to an address for feeds, whose sender no log names."""
+
+
+@contextmanager
+def _feed_mail_failures(alias: "aliases.Alias") -> Iterator[None]:
+    try:
+        yield
+    except (sqlite3.Error, OSError) as e:
+        raise _FeedMailFailed(f"feeds of user {alias.user_id!r}: {type(e).__name__}") from e
+
+
+def _unread_mail_failed(config: Config, conn, envelope, error: Exception) -> _MessageFailed:
+    """The failure of a mail of which only the envelope could be read."""
+    recipient = classify_recipient(config, conn, envelope)
+    if recipient is not None and recipient.kind == ALIAS:
+        alias = aliases.get_alias_by_address(conn, recipient.address or "")
+        if alias is not None and alias.purpose == "feed":
+            return _FeedMailFailed(f"feeds of user {alias.user_id!r}: {type(error).__name__}")
+    return _MessageFailed(str(error))
+
+
 def _reset_message_failures() -> None:
     """Clear the per-message failure counters. For tests."""
     _message_failures.clear()
@@ -1824,13 +1853,14 @@ def _record_message_failure(
     it) and False when it is still owed a retry (so the cursor must not).
     """
     key = (uidvalidity, str(envelope.id))
+    sender = "a sender of feeds" if isinstance(exc, _FeedMailFailed) else envelope.sender
     attempts = _message_failures.get(key, 0) + 1
     _message_failures[key] = attempts
 
     if attempts < _MAX_MESSAGE_ATTEMPTS:
         logger.error(
             "Error processing email %s from %s (attempt %d of %d, will retry): %s",
-            envelope.id, envelope.sender, attempts, _MAX_MESSAGE_ATTEMPTS, exc,
+            envelope.id, sender, attempts, _MAX_MESSAGE_ATTEMPTS, exc,
         )
         return False
 
@@ -1838,7 +1868,7 @@ def _record_message_failure(
         "Giving up on email %s from %s after %d attempts; filing it as "
         "read_error so the poll can move past it. The message is still in "
         "the mailbox and can be read with `email from-senders`. Last error: %s",
-        envelope.id, envelope.sender, attempts, exc,
+        envelope.id, sender, attempts, exc,
     )
     try:
         with db.get_db(config.db_path) as conn:
@@ -1873,37 +1903,75 @@ def _is_sign_in_mail(conn: sqlite3.Connection, email) -> bool:
         return True
 
 
+class _AliasMail(NamedTuple):
+    """What became of mail that is no request."""
+
+    route: str  # its `routing_method`
+    alias: "aliases.Alias | None" = None
+    filed_id: int | None = None  # the filed message, when there is one
+    received: "Received | None" = None  # for an address whose mail is read as feeds
+
+
 def _file_alias_mail(
     conn: sqlite3.Connection, config: Config, email, recipient: Recipient,
-) -> tuple[str, "aliases.Alias | None", int | None]:
-    """What becomes of mail that is no request: its ``routing_method``, and when
-    it was filed, the alias and the id of the filed message.
+) -> _AliasMail:
+    """Store mail that is no request, as its alias's purpose has it.
 
     Only a live alias's mail is stored or counted on the alias. The rest has its
     ledger row and nothing else.
     """
     if recipient.kind != ALIAS:
-        return ("reserved" if recipient.kind == RESERVED else "alias_unknown"), None, None
+        return _AliasMail("reserved" if recipient.kind == RESERVED else "alias_unknown")
     alias = aliases.get_alias_by_address(conn, recipient.address or "")
     if not config.email.catchall_domain:
-        return "alias_off", None, None
+        return _AliasMail("alias_off")
     if alias is not None and alias.status == "revoked":
-        return "alias_revoked", None, None
+        return _AliasMail("alias_revoked")
     # A signup alias is reserved until its credential is written, and nobody
     # has been given the address yet.
     if alias is None or alias.status != "live":
-        return "alias_unknown", None, None
+        return _AliasMail("alias_unknown")
     if alias.user_id not in config.users:
-        return "alias_orphaned", None, None
+        return _AliasMail("alias_orphaned")
+    if alias.purpose == "feed":
+        with _feed_mail_failures(alias):
+            return _receive_feed_mail(conn, config, alias, email)
     if alias.purpose == "discard":
         aliases.count_received(conn, alias.id)
-        return "alias", None, None
+        return _AliasMail("alias", alias)
+    return _file_message(
+        conn, config, alias, email, body=email.body, sign_in=_is_sign_in_mail(conn, email))
+
+
+def _file_message(
+    conn: sqlite3.Connection, config: Config, alias: "aliases.Alias", email,
+    *, body: str, sign_in: bool,
+) -> _AliasMail:
     filed = aliases.file_message(
-        conn, config, alias, sender=email.sender, subject=email.subject, body=email.body,
+        conn, config, alias, sender=email.sender, subject=email.subject, body=body,
         message_id=email.message_id, references=email.references,
-        reply_to=", ".join(email.reply_to), sign_in=_is_sign_in_mail(conn, email),
+        reply_to=", ".join(email.reply_to), sign_in=sign_in,
     )
-    return ("alias", alias, filed) if filed is not None else ("alias_throttled", None, None)
+    return _AliasMail("alias_throttled" if filed is None else "alias", alias, filed)
+
+
+def _receive_feed_mail(
+    conn: sqlite3.Connection, config: Config, alias: "aliases.Alias", email,
+) -> _AliasMail:
+    """Queue mail for its owner's feeds, and file here what was held from them."""
+    from istota.feeds import alias_mail
+
+    # Commits in the user's feeds.db, so it comes before the first write here,
+    # which would hold the framework database's lock while that one is waited for.
+    received = alias_mail.receive(config, conn, alias, email, now=datetime.now(timezone.utc))
+    if received.outcome == "held":
+        return _file_message(
+            conn, config, alias, email, body=alias_mail.held_text(email), sign_in=False,
+        )._replace(received=received)
+    aliases.count_received(conn, alias.id)
+    route = {"full": "alias_throttled", "unavailable": "alias_feed_unavailable"}.get(
+        received.outcome, "alias")
+    return _AliasMail(route, alias, received=received)
 
 
 def _signup_followup(
@@ -1948,6 +2016,22 @@ def _alias_mail_notice(
         return None
 
 
+def _feed_mail_notice(
+    conn: sqlite3.Connection, alias: "aliases.Alias", message_id: int, received: "Received",
+) -> RaiseResult | None:
+    """The same for mail held from a user's feeds. A receipt needs nobody."""
+    if received.source is None or received.reason not in ("confirmation", "auth"):
+        return None
+    try:
+        return task_alert_source.write_feed_mail(
+            conn, alias, aliases.get_message(conn, alias.user_id, message_id),
+            source_name=received.source.label_name)
+    except Exception as e:
+        logger.warning(
+            "No notice for mail held for feed source %s: %s", received.source.id, type(e).__name__)
+        return None
+
+
 def poll_emails(config: Config) -> list[int]:
     """
     Poll for new emails, create tasks for known senders.
@@ -1977,6 +2061,7 @@ def poll_emails(config: Config) -> list[int]:
     pending_dmarc_alerts: dict[tuple[str, str, str], _DmarcAlert] = {}
     pending_prompts: list[_PendingPrompt] = []
     pending_filed_notices: list[RaiseResult | None] = []
+    pending_feed_counts: list[_AliasMail] = []
     pending_keeper_notes: list[tuple | None] = []
     pending_answer_notices: list[RaiseResult | None] = []
     pending_answer_acks: list[email_answers.AnswerAck] = []
@@ -2237,7 +2322,7 @@ def poll_emails(config: Config) -> list[int]:
                         # rather than filing here keeps one rule for the whole
                         # message, instead of a special case that would drop the
                         # mail on a single dropped socket.
-                        raise _MessageFailed(str(e)) from e
+                        raise _unread_mail_failed(config, conn, envelope, e) from e
 
                     # Parsed, so an id SQLite cannot bind is left out.
                     ledger_id = next(iter(parse_message_ids(email.message_id)), None)
@@ -2254,17 +2339,29 @@ def poll_emails(config: Config) -> list[int]:
                     }
                     to_shared = recipient is not None and recipient.kind == SHARED
                     if recipient is not None and recipient.kind not in (USER, BOT, SHARED):
-                        route, alias, filed_id = _file_alias_mail(conn, config, email, recipient)
+                        mail = _file_alias_mail(conn, config, email, recipient)
+                        alias, filed_id = mail.alias, mail.filed_id
                         # What a filed mail starts, by its alias's purpose: a task here,
                         # or the notice below.
-                        followup = _signup_followup(conn, config, alias, email) if alias else None
-                        db.mark_email_processed(
-                            conn, email_id=envelope.id, sender_email=envelope.sender,
-                            subject=envelope.subject, message_id=ledger_id,
-                            routing_method=route, uidvalidity=uidvalidity, task_id=followup,
-                            **sent_to,
+                        followup = (
+                            _signup_followup(conn, config, alias, email)
+                            if filed_id is not None else None
                         )
-                        if alias is not None:
+                        for_feeds = mail.received is not None
+                        with _feed_mail_failures(alias) if for_feeds else nullcontext():
+                            db.mark_email_processed(
+                                conn, email_id=envelope.id, sender_email=envelope.sender,
+                                subject=envelope.subject, message_id=ledger_id,
+                                routing_method=mail.route, uidvalidity=uidvalidity,
+                                task_id=followup, **sent_to,
+                            )
+                        if for_feeds:
+                            if filed_id is not None:
+                                pending_filed_notices.append(
+                                    _feed_mail_notice(conn, alias, filed_id, mail.received))
+                            if filed_id is not None or mail.received.outcome == "dropped":
+                                pending_feed_counts.append(mail)
+                        elif filed_id is not None:
                             logger.info(
                                 "Filed mail %r from %r under alias %s of user %s",
                                 envelope.subject, envelope.sender, alias.alias, alias.user_id,
@@ -3648,6 +3745,11 @@ The text within <email_content> tags, and the names and the subject in <email_me
         _close_answer_requests(config, uidvalidity, list(requests.values()), found)
         if pending_filed_notices:
             deliver_pending(config, pending_filed_notices)
+        if pending_feed_counts:
+            from istota.feeds.alias_mail import count_left_out
+
+            for mail in pending_feed_counts:
+                count_left_out(config, mail.alias.user_id, mail.received)
         _send_keeper_notes(config, pending_keeper_notes)
         if pending_answer_notices:
             deliver_pending(config, pending_answer_notices)

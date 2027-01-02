@@ -18,23 +18,25 @@ The reader needs no model. Istota fetches the posts by a schedule, and the page 
 
 ## What stays behind
 
-The traffic goes one way. You read here, and you like, comment and reply over there, one click on the date away. What you have read in Istota is not marked as read anywhere else, and a newsletter is still unread in Gmail.
+The traffic goes one way. You read here, and you like, comment and reply over there, one click on the date away. What you have read in Istota is not marked as read anywhere else, and a newsletter you have in a mailbox is still unread there.
 
 You also follow each blog and channel here by its address. Istota does not sign in to Tumblr or Are.na as you, so it does not know whom you follow there.
 
 Posts are kept to be read, not for good. Read ones go after a time, unless you gave them a star. If a post matters, star it.
 
-## Why mail comes by label
+## Why only the mail you choose is read
 
 Many writers send a newsletter where they once had a blog. It reads better among the other posts than among your mail. The mailbox around it is another matter: it has password resets, letters from the doctor and everything else.
 
-That is why Istota does not look for newsletters by itself. You put them under a label in Gmail, and only that label is read. The filter that sorts them is yours, in Gmail, where you can see it.
+That is why Istota does not look for newsletters by itself. You say which mail is for your feeds, in one of three ways. In Gmail you put it under a label, and in another mail account into a folder. Only that label or folder is read, and the filter that sorts the mail is yours, where you can see it. Or you subscribe with an address that Istota makes for this. Then the newsletters never come to your mailbox, and nothing has to be sorted.
 
-The label is also a door. Your mail and your feeds have separate limits: a task may be allowed to read your feeds and not your mail. What you put under the label moves from one side to the other. For a newsletter that is no loss. For a label "Doctor" it would be.
+An address suits a new subscription, and a label or a folder suits the ones you have. An address also lets go more easily: if it is sold, you make another and turn that one off. It is tied to this install, though. If you leave, you have to subscribe again with another.
 
-Istota leaves out sign-in codes and receipts that end up there. It tells them by their subject, so take that as a net and not as a wall.
+The label is also a door, and so are the folder and the address. Your mail and your feeds have separate limits: a task may be allowed to read your feeds and not your mail. What you put there moves from one side to the other. For a newsletter that is no loss. For a label "Doctor" it would be.
 
-The label need not be about newsletters. Bug reports or the notices of a service work as well, and then one feed for the whole label suits better than one for each sender.
+Istota leaves out sign-in codes and receipts that end up there. What comes to an address it holds for you, since there is no mailbox where you would find it. It tells such mail by its subject, so take that as a net and not as a wall.
+
+The mail need not be newsletters. Bug reports or the notices of a service work as well, and then one feed for all of it suits better than one for each sender.
 
 ## What the others can see
 
@@ -44,7 +46,7 @@ A post is also a text by somebody you may not know, and the bot reads it when yo
 
 ## Leaving
 
-Your subscriptions export as OPML, which other feed readers import. Entries that start with `arena:`, `tumblr:` or `gmail:` are in the file too, but only Istota understands them. The posts stay in the database on your machine.
+Your subscriptions export as OPML, which other feed readers import. Entries that start with `arena:`, `tumblr:` or `gmail:` are in the file too, but only Istota understands them. Addresses and folders of mail accounts are not in it. The posts stay in the database on your machine.
 
 ## Related
 

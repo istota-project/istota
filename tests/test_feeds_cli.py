@@ -9,10 +9,14 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from click.testing import CliRunner
 
+from istota import db
+from istota.config import EmailConfig, UserConfig
+from istota.feeds import alias_mail, poller, sources
 from istota.feeds import db as feeds_db
-from istota.feeds import poller, sources
+from istota.feeds._loader import resolve_for_user
 from istota.feeds.cli import cli
 from istota.feeds.workspace import synthesize_feeds_context
+from istota.mail import accounts, aliases
 
 
 @pytest.fixture
@@ -1253,3 +1257,219 @@ class TestMailFeeds:
         before = self._rows(ctx)
         assert said in _run_refused(ctx, "mail-feeds", *args)
         assert self._rows(ctx) == before
+
+
+# ---------------------------------------------------------------------------
+# Addresses and folders of mail accounts, whose other half is in Istota's own
+# database. What an address costs a task is in test_cli_alias.py.
+# ---------------------------------------------------------------------------
+
+
+class Installed:
+    """Alice's Feeds on an install that makes addresses, and two users' accounts."""
+
+    def __init__(self, config):
+        self.config = config
+        self.ctx = resolve_for_user("alice", config)
+        self.ctx.config = config
+
+    def framework(self, sql, *args):
+        with db.get_db(self.config.db_path) as conn:
+            return [tuple(r) for r in conn.execute(sql, args)]
+
+    def account(self, slug, user="alice", password="pw", **fields):
+        with db.get_db(self.config.db_path) as conn:
+            account, _ = accounts.ensure_account(
+                conn, user, slug=slug, imap_host="imap.example.com",
+                imap_username=f"{slug}@example.com", **fields)
+            if password:
+                accounts.set_password(conn, user, account.id, "imap", password)
+        return account.id
+
+    def statuses(self):
+        return [s for (s,) in self.framework("SELECT status FROM email_aliases ORDER BY id")]
+
+
+@pytest.fixture
+def installed(make_config, monkeypatch):
+    monkeypatch.setenv(aliases.MINT_COUNTED_VAR, "1")
+    monkeypatch.setenv("ISTOTA_SECRET_KEY", "k" * 64)
+    config = make_config(
+        users={"alice": UserConfig(), "bob": UserConfig()},
+        email=EmailConfig(enabled=True, bot_email="istota@bot.example.com", catchall_domain=True),
+    )
+    db.init_db(config.db_path)
+    return Installed(config)
+
+
+class TestAddresses:
+    def test_add_prints_the_address_and_list_shows_it(self, installed):
+        out = _run_ok(installed.ctx, "add", "--url", "alias: Projects ", "--category", "work",
+                      "--group-by", "label")
+        [(address,)] = installed.framework(
+            "SELECT alias FROM email_aliases WHERE user_id = 'alice' AND purpose = 'feed'")
+        assert out["source"]["addresses"] == [{"address": address}]
+        assert (out["source"]["url"], out["source"]["category"]) == ("alias:Projects", "work")
+        assert "confirm a subscription" in out["message"]
+        assert _stored(
+            installed.ctx,
+            "SELECT s.url, c.slug, s.group_by, s.skip_auth, s.skip_transactional "
+            "FROM feed_sources s JOIN feed_categories c ON c.id = s.category_id",
+        ) == [("alias:Projects", "work", "label", 1, 1)]
+
+        [source_id] = [s["id"] for s in _run_ok(installed.ctx, "list")["sources"]]
+        second = alias_mail.add_address(installed.config, "alice", source_id)
+        with db.get_db(installed.config.db_path) as conn:
+            aliases.file_message(conn, installed.config, second, sender="a@example.com",
+                                 subject="Confirm your subscription", body="x")
+        alias_mail.revoke_address(
+            installed.config, "alice", source_id,
+            installed.framework("SELECT id FROM email_aliases WHERE alias = ?", address)[0][0])
+        [source] = _run_ok(installed.ctx, "list")["sources"]
+        assert (source["kind"], source["label"], source["category_slug"]) == (
+            "alias", "Projects", "work")
+        assert source["poll_interval_minutes"] is None
+        [listed] = source["addresses"]
+        assert (listed["address"], listed["held"]) == (second.alias, 1)
+        assert datetime.fromisoformat(listed["last_received_at"]).utcoffset() == timedelta(0)
+        # What joins the two databases stays in them.
+        [(token,)] = _stored(installed.ctx, "SELECT label_id FROM feed_sources")
+        assert token not in _invoke(installed.ctx, ["list"]).output
+
+    @pytest.mark.parametrize("args, said", [
+        (["--url", "alias:"], "Give the address a name"),
+        (["--url", "alias:notes@example.com"], "not an email address"),
+        (["--url", "alias:LISTS"], 'already an address named "Lists"'),
+        (["--url", "alias:News", "--title", "Mine"], "takes no title"),
+        (["--url", "alias:News", "--poll-interval-minutes", "60"], "takes no interval"),
+    ])
+    def test_what_is_refused_makes_nothing(self, installed, args, said):
+        _run_ok(installed.ctx, "add", "--url", "alias:Lists")
+        assert said in _run_refused(installed.ctx, "add", "--category", "post", *args)
+        assert installed.statuses() == ["live"]
+        assert _stored(installed.ctx, "SELECT url FROM feed_sources") == [("alias:Lists",)]
+        assert _stored(installed.ctx, "SELECT COUNT(*) FROM feed_categories") == [(0,)]
+
+    def test_a_server_that_makes_no_addresses_says_so(self, installed):
+        installed.config.email.catchall_domain = False
+        r = _invoke(installed.ctx, ["add", "--url", "alias:News", "--category", "post"])
+        out = json.loads(r.output)
+        assert (r.exit_code, out["reason"]) == (1, "catchall_off")
+        assert "turned off on this server" in out["error"]
+        for table in ("feed_sources", "feed_categories"):
+            assert _stored(installed.ctx, f"SELECT COUNT(*) FROM {table}") == [(0,)]
+
+    def test_remove_turns_every_address_off(self, installed):
+        _run_ok(installed.ctx, "add", "--url", "alias:Lists")
+        _run_ok(installed.ctx, "add", "--url", "alias:News")
+        by_name = {s["label"]: s for s in _run_ok(installed.ctx, "list")["sources"]}
+        second = alias_mail.add_address(installed.config, "alice", by_name["Lists"]["id"])
+        _mail_feed(installed.ctx, "alias:Lists", "Harbour Notes", issues=1)
+
+        out = _run_ok(installed.ctx, "remove", "--url", "alias:lists")
+
+        assert (out["removed_url"], out["feeds_removed"]) == ("alias:Lists", 1)
+        assert set(out["addresses_turned_off"]) == {
+            by_name["Lists"]["addresses"][0]["address"], second.alias}
+        assert installed.statuses() == ["revoked", "live", "revoked"]
+        assert _stored(installed.ctx, "SELECT url FROM feed_sources") == [("alias:News",)]
+        assert "alias:lists" in _run_refused(installed.ctx, "remove", "--url", "alias:lists")
+
+    def test_the_standalone_cli_touches_none(self, installed):
+        _run_ok(installed.ctx, "add", "--url", "alias:Lists")
+        installed.ctx.config = None
+        for verb in ("add", "remove"):
+            assert "not available" in _run_refused(
+                installed.ctx, verb, "--url", f"alias:{'New' if verb == 'add' else 'Lists'}")
+        assert installed.statuses() == ["live"]
+        assert _stored(installed.ctx, "SELECT url FROM feed_sources") == [("alias:Lists",)]
+
+
+class TestFolders:
+    def test_add_takes_the_slug_and_stores_the_id(self, installed):
+        account = installed.account("work")
+        out = _run_ok(installed.ctx, "add", "--url", "IMAP:Work/Lists/Weekly reads",
+                      "--category", "post", "--poll-interval-minutes", "60")
+        assert out["source"]["url"] == "imap:work/Lists/Weekly reads"
+        assert "The folder is read" in out["message"]
+        assert _stored(
+            installed.ctx,
+            "SELECT url, label_id, label_name, poll_interval_minutes FROM feed_sources",
+        ) == [(f"imap:{account}/Lists/Weekly reads", f"{account}:Lists/Weekly reads",
+               "Lists/Weekly reads", 60)]
+
+    def test_every_answer_names_it_by_the_slug(self, installed):
+        account = installed.account("work")
+        _run_ok(installed.ctx, "add", "--url", "imap:work/inbox")
+        mail_feed = _mail_feed(installed.ctx, f"imap:{account}/INBOX", "Harbour Notes")
+        for args, rows in (
+            (["list"], "sources"), (["poll"], "sources"), (["mail-feeds", "list"], "mail_feeds"),
+        ):
+            [row] = _run_ok(installed.ctx, *args)[rows]
+            assert row.get("source", row.get("url")) == "imap:work/INBOX", args
+        assert _run_ok(installed.ctx, "list")["feeds"][0]["source"] == "imap:work/INBOX"
+        assert _run_ok(installed.ctx, "refresh", "--id", str(mail_feed.feed_id))["sources"] == [
+            "imap:work/INBOX"]
+        [source] = _run_ok(installed.ctx, "list")["sources"]
+        assert source["kind"] == "imap" and "addresses" not in source
+
+    @pytest.mark.parametrize("url, said", [
+        ("imap:", "imap:<account>/<folder>"),
+        ("imap:work", "imap:<account>/<folder>"),
+        ("imap:work/", "imap:<account>/<folder>"),
+        ("imap:nobody/INBOX", 'no connected mail account "nobody"'),
+        ("imap:bobs/INBOX", 'no connected mail account "bobs"'),
+        ("imap:{bobs}/INBOX", "no connected mail account"),
+        ("imap:{work}/INBOX", "no connected mail account"),
+        ("imap:paused/INBOX", "turned off or was removed"),
+        ("imap:empty/INBOX", "password of this mail account is missing"),
+        ("imap:work/a\tb", "no control characters"),
+    ])
+    def test_what_is_refused_stores_nothing(self, installed, url, said):
+        ids = {"work": installed.account("work"), "bobs": installed.account("bobs", "bob")}
+        installed.account("paused", enabled=False)
+        installed.account("empty", password=None)
+        assert said in _run_refused(
+            installed.ctx, "add", "--url", url.format(**ids), "--category", "post")
+        for table in ("feeds", "feed_sources", "feed_categories"):
+            assert _stored(installed.ctx, f"SELECT COUNT(*) FROM {table}") == [(0,)]
+
+    def test_no_account_is_read_where_they_are_turned_off(self, installed):
+        installed.account("work")
+        installed.config.mail_accounts.enabled = False
+        assert "turned off on this server" in _run_refused(
+            installed.ctx, "add", "--url", "imap:work/INBOX")
+
+    def test_remove_by_slug_and_by_id_once_the_account_is_gone(self, installed):
+        account = installed.account("work")
+        _run_ok(installed.ctx, "add", "--url", "imap:work/INBOX")
+        _run_ok(installed.ctx, "add", "--url", "imap:work/Lists")
+        assert _run_ok(installed.ctx, "remove", "--url", "imap:work/inbox")["removed_url"] == (
+            "imap:work/INBOX")
+        with db.get_db(installed.config.db_path) as conn:
+            accounts.delete_account(conn, "alice", account)
+        [source] = _run_ok(installed.ctx, "list")["sources"]
+        assert source["url"] == f"imap:{account}/Lists"
+        # Another account may have that number for its slug.
+        other = installed.account(str(account))
+        _run_ok(installed.ctx, "add", "--url", f"imap:{account}/Lists")
+        assert "Two mail accounts" in _run_refused(
+            installed.ctx, "remove", "--url", f"imap:{account}/Lists")
+        _run_ok(installed.ctx, "remove", "--url", f"imap:{other}/Lists")
+        _run_ok(installed.ctx, "remove", "--url", f"imap:{account}/Lists")
+        assert _stored(installed.ctx, "SELECT COUNT(*) FROM feed_sources") == [(0,)]
+
+
+def test_an_export_names_the_sources_it_leaves_out(installed, tmp_path):
+    installed.account("work")
+    for url in ("gmail:News", "alias:Lists", "imap:work/INBOX"):
+        _run_ok(installed.ctx, "add", "--url", url)
+    for args in (["--json"], ["--output", str(tmp_path / "out.opml")]):
+        out = _run_ok(installed.ctx, "export-opml", *args)
+        assert sorted(out["sources_left_out"]) == ["alias:Lists", "imap:work/INBOX"]
+        text = out.get("raw") or (tmp_path / "out.opml").read_text()
+        assert "gmail:News" in text
+        assert "Lists" not in text and "INBOX" not in text and "bot.example.com" not in text
+    for url in ("alias:Lists", "imap:work/INBOX"):
+        _run_ok(installed.ctx, "remove", "--url", url)
+    assert "sources_left_out" not in _run_ok(installed.ctx, "export-opml", "--json")

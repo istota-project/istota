@@ -3108,24 +3108,29 @@ def _skill_error_envelope(stdout: str | None) -> str | None:
     return error
 
 
-def _feeds_gmail_env(
+def _feeds_mail_env(
     config: Config, task: db.Task, skill_name: str, skill_args: list[str],
 ) -> dict[str, str]:
-    """The Gmail token for the feeds module's own poll, or why there is none.
+    """What the feeds module's own poll reads mail with: a Gmail token, or why
+    there is none, and the sign-in of each mail account a due folder is in.
 
-    A skill process has no master key, so it cannot read the user's Google
-    token, and the skill proxy gives one to ``email`` alone. Google does not
-    narrow a full Gmail grant, so this one may be able to send. The limit is
-    therefore who holds it: the seeded job, with no argument of anybody's
-    choosing, while one of that user's sources is due. Everything else gets
-    neither variable, and leaves the sources as they are.
+    A skill process has no master key, so it can read neither, and the skill
+    proxy gives them to ``email`` alone. Google does not narrow a full Gmail
+    grant, so that token may be able to send; a mail account's sign-in has no
+    SMTP password in it, but reads the whole account. The limit is therefore who
+    holds them: the seeded job, with no argument of anybody's choosing, while a
+    source of that user's that needs one is due. Everything else gets none of the
+    variables, and leaves those sources as they are. Another kind of source being
+    due is no reason to ask Google, or to open an account.
     """
     if skill_name != "feeds":
         return {}
     from istota.feeds import db as feeds_db
+    from istota.feeds.account_access import sign_ins
     from istota.feeds.gmail_access import mint_read_token
     from istota.feeds.jobs import (
-        GMAIL_REFUSED_VAR, GMAIL_TOKEN_VAR, RUN_SCHEDULED_ARGS, RUN_SCHEDULED_JOB,
+        GMAIL_REFUSED_VAR, GMAIL_TOKEN_VAR, MAIL_ACCOUNTS_VAR, RUN_SCHEDULED_ARGS,
+        RUN_SCHEDULED_JOB,
     )
     from istota.feeds.sources import sources_due_for_poll
 
@@ -3143,19 +3148,26 @@ def _feeds_gmail_env(
         if not path.exists():
             return {}
         with feeds_db.connect(path) as feeds_conn:
-            if not sources_due_for_poll(feeds_conn):
-                return {}
+            labels = sources_due_for_poll(feeds_conn, provider="gmail")
+            folders = sources_due_for_poll(feeds_conn, provider="imap")
     except Exception as e:  # noqa: BLE001 — the ordinary feeds are still polled
         logger.warning(
             "feeds: cannot tell whether a source is due user=%s: %s",
             task.user_id, type(e).__name__,
         )
         return {}
-    access = mint_read_token(config, task.user_id)
-    if access.token is not None:
-        return {GMAIL_TOKEN_VAR: access.token}
-    logger.info("feeds: no Gmail token user=%s reason=%s", task.user_id, access.refused)
-    return {GMAIL_REFUSED_VAR: access.refused or "token_error"}
+    # Neither of the two raises, so one failing leaves the other.
+    env = {}
+    if labels:
+        access = mint_read_token(config, task.user_id)
+        if access.token is not None:
+            env[GMAIL_TOKEN_VAR] = access.token
+        else:
+            logger.info("feeds: no Gmail token user=%s reason=%s", task.user_id, access.refused)
+            env[GMAIL_REFUSED_VAR] = access.refused or "token_error"
+    if folders:
+        env[MAIL_ACCOUNTS_VAR] = sign_ins(config, task.user_id, folders)
+    return env
 
 
 def _execute_skill_task(
@@ -3388,11 +3400,11 @@ def _run_skill_task(task: db.Task, config: Config) -> SkillRun:
 
         env[WITHHELD_SCOPES_VAR] = ",".join(sorted(reach.withheld))
 
-    from istota.feeds.jobs import GMAIL_REFUSED_VAR, GMAIL_TOKEN_VAR
+    from istota.feeds.jobs import MAIL_VARS
 
-    for name in (GMAIL_TOKEN_VAR, GMAIL_REFUSED_VAR):
+    for name in MAIL_VARS:
         env.pop(name, None)
-    env.update(_feeds_gmail_env(config, task, skill_name, skill_args))
+    env.update(_feeds_mail_env(config, task, skill_name, skill_args))
     if skill_name == "feeds":
         # Every skill's hook ran above. This process parses mail and pages that
         # strangers wrote, and its own Gmail token is narrowed for that reason.

@@ -277,6 +277,20 @@ describe('the messages', () => {
     );
   });
 
+  it('leads from an address of the feeds to where it is set up', async () => {
+    api.getAliasMessages.mockResolvedValue(mail([]));
+    mount([alias({ purpose: 'feed', label: 'Letters' })]);
+    expect((await screen.findByText('Letters')).closest('tr')).toHaveTextContent('Feeds');
+    await openMenu('Letters');
+    const settings = { name: 'Feeds settings' };
+    const href = '/istota/feeds/settings';
+    expect(screen.getByRole('menuitem', settings)).toHaveAttribute('href', href);
+    await fireEvent.click(screen.getByRole('menuitem', { name: 'Messages' }));
+    const dialog = within(await screen.findByRole('dialog', { name: 'Letters' }));
+    expect(dialog.getByRole('link', settings)).toHaveAttribute('href', href);
+    expect(await dialog.findByText('No held mail.')).toBeInTheDocument();
+  });
+
   it('leaves an id that is not among the user’s own, once', async () => {
     start(`${PAGE}?alias=99`);
     mount();

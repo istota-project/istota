@@ -242,6 +242,14 @@ class TestOffAndOn:
             assert (answer.status_code, answer.json()["error"]) == (409, "signup_alias")
         assert _status(mode, alias) == "live"
 
+    async def test_a_feed_address_goes_off_here_and_not_on_without_its_feeds(self, admin, mode):
+        alias = _mint(mode, purpose="feed", feed_ref="0123456789abcdef")
+        answer = await self._post(admin, alias, "revoke")
+        assert answer.status_code == 200 and alias.feed_ref not in answer.text
+        answer = await self._post(admin, alias, "restore")
+        assert (answer.status_code, answer.json()["error"]) == (409, "feed_gone")
+        assert _status(mode, alias) == "revoked"
+
     async def test_turning_one_on_over_the_limit(self, admin, mode):
         alias = _mint(mode)
         await self._post(admin, alias, "revoke")

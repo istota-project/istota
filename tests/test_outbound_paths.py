@@ -101,6 +101,7 @@ SENDERS = {
     "feeds/poller.py": "skill",
     "feeds/providers/arena.py": "skill",
     "feeds/providers/gmail.py": "skill",
+    "feeds/providers/imap.py": "skill",
     "feeds/providers/tumblr.py": "skill",
     "google/drive.py": "the web app's file list, no task",
     "health/garmin.py": "later_work",
