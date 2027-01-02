@@ -175,6 +175,21 @@ def _clean(html: str) -> str:
     return _drop_leading_blanks(_ensure_video_controls(cleaned))
 
 
+_TEXT_VIEW_TAGS = ["a", "br", "p", "blockquote", "pre", "ul", "ol", "li", "hr"]
+
+
+def sanitize_text_view(html: str) -> str:
+    """The last pass over what ``text_view.as_text_view`` made of a sanitized
+    body. Needs nh3."""
+    return clean_html(
+        html,
+        tags=_TEXT_VIEW_TAGS,
+        attributes={tag: ALLOWED_ATTRS[tag] for tag in _TEXT_VIEW_TAGS if tag in ALLOWED_ATTRS},
+        url_schemes=ALLOWED_PROTOCOLS,
+        attribute_filter=_filter_attribute,
+    )
+
+
 # nh3 looks through all that is open for an end tag, and opens an inline element
 # nobody closed again in every block that follows, so a few kilobytes can take it
 # minutes or gigabytes. No post comes near these; one that does is its words.

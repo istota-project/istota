@@ -19,7 +19,8 @@ from typing import TYPE_CHECKING, Literal
 
 from istota.lib.html_clean import HAS_NH3, replace_control_characters
 from istota.reading.profiles import Profile
-from istota.reading.sanitize import html_to_text, sanitize_html, text_only
+from istota.reading.sanitize import html_to_text, sanitize_html, sanitize_text_view, text_only
+from istota.reading.text_view import as_text_view
 
 if TYPE_CHECKING:
     from istota.reading.clean import Cleaned
@@ -67,12 +68,9 @@ class Reading:
 def render(body: Body, options: Options) -> Reading:
     """``body`` cleaned and sanitized.
 
-    The text view and ``image_url`` are not built yet and raise
-    ``NotImplementedError``: a caller that asks for its pictures to be held
-    back must not get them.
+    ``image_url`` is not built yet and raises ``NotImplementedError``: a caller
+    that asks for its pictures to be held back must not get them.
     """
-    if options.view != "clean":
-        raise NotImplementedError(f"the {options.view} view")
     if options.image_url is not None:
         raise NotImplementedError("image_url")
     try:
@@ -88,8 +86,8 @@ def render(body: Body, options: Options) -> Reading:
             html = sanitize_html(body.html)
             text, fell_back = html_to_text(html) or "", False
         return Reading(
-            html=sanitize_html(html) or "",
-            quoted_html=sanitize_html(cleaned.quoted) or "",
+            html=_shown(html, options),
+            quoted_html=_shown(cleaned.quoted, options),
             text=text,
             web_url=cleaned.web_url,
             blocked_images=0,
@@ -98,6 +96,14 @@ def render(body: Body, options: Options) -> Reading:
     except Exception as e:  # noqa: BLE001 — somebody else's input decides what is raised
         _log_failure(e)
         return _words_only(body, options.profile)
+
+
+def _shown(html: str | None, options: Options) -> str:
+    """Cleaned HTML in the view that was asked for. Ends in the sanitizer."""
+    sanitized = sanitize_html(html) or ""
+    if options.view == "text":
+        return sanitize_text_view(as_text_view(sanitized))
+    return sanitized
 
 
 def _clean(body: Body, options: Options) -> Cleaned | None:
