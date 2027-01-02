@@ -729,6 +729,7 @@
               ownAddress={detail.options.own_address && form.send_from_own_address !== undefined
                 ? {
                     ...detail.options.own_address,
+                    name: form.full_name?.trim() || form.display_name.trim() || userId,
                     on: form.send_from_own_address,
                     stored: !!detail.profile.send_from_own_address,
                     onChange: (on) => {

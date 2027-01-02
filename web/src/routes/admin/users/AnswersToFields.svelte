@@ -35,6 +35,8 @@
       stored: boolean;
       address: string | null;
       problem: string;
+      /** The name others see, as the form holds it now. */
+      name: string;
       onChange: (on: boolean) => void;
       badge?: string;
       hint?: string;
@@ -172,7 +174,7 @@
     badge={ownAddress.badge}
     hint={ownAddress.hint}
     description={!noEffect
-      ? `Mail to others comes from ${ownAddress.address}, in the account’s name.`
+      ? `Others see ${ownAddress.name} <${ownAddress.address}>. Change the name under Full name.`
       : ownAddress.on
         ? undefined
         : `No effect: ${noEffect}.`}

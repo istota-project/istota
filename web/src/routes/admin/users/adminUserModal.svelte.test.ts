@@ -716,6 +716,7 @@ describe('the admin user editor', () => {
       function sending(answers_to: string, on: boolean, problem = '', more = {}) {
         const d = kept(answers_to, '', more);
         d.profile.send_from_own_address = on;
+        d.profile.full_name = '';
         d.options.own_address = { address: problem ? null : 'bob@bot.example.com', problem };
         return d;
       }
@@ -726,7 +727,13 @@ describe('the admin user editor', () => {
         expect(box(dialog)).toBeNull();
         await pick(dialog, WHO, 'A person');
         await pick(dialog, 'Person', 'Carol');
-        expect(within(dialog).getByText(/comes from bob@bot\.example\.com/)).toBeTruthy();
+        const seen = (name: string) =>
+          within(dialog).getByText(new RegExp(`^Others see ${name} <bob@bot\\.example\\.com>`));
+        const full = within(dialog).getByRole('textbox', { name: /^Full name/ });
+        await fireEvent.input(full, { target: { value: 'Acme Support' } });
+        expect(seen('Acme Support')).toBeTruthy();
+        await fireEvent.input(full, { target: { value: '' } });
+        expect(seen('Bob')).toBeTruthy();
         await fireEvent.click(box(dialog)!);
         await fireEvent.click(save(dialog));
         await waitFor(() =>
