@@ -20,14 +20,14 @@ Ask your operator whether [the sender check](../connect/set-up-the-bot-mailbox.m
 
 ## Turn it on
 
-1. Open Settings > Email, and find the card Mail from other people.
-2. Under "Mail from people you don't know", choose "Answer without asking".
-3. Under "Your profile on correspondents' turns", decide whether the bot has your profile, `USER.md`, and your additions to skills when it answers mail that other people wrote. **What is in there, a sender can ask for.** "Use the default" leaves it out as long as you answer strangers. The setting applies to people you know as well.
+1. Open Settings > Email, and find the card When Istota asks you.
+2. Under "First mail from someone new", choose "Read it and write a reply".
+3. On the card below, under "Your profile when answering others", decide whether the bot has your profile, `USER.md`, and your additions to skills when it answers mail that other people wrote. **What is in there, a sender can ask for.** "Default" leaves it out as long as you answer strangers. The setting applies to people you know as well.
 4. Save.
 
 ## Decide whether answers go out by themselves
 
-The step above lets the bot read and write. Sending is a second setting. Under "Ask me, except for people I trust" each answer to a stranger waits for you, and so it does under "Ask me, except for people I trust and threads I'm part of", until you have approved one for that person on that thread.
+The step above lets the bot read and write. Sending is a second setting, on the same card, and a line below the two says what they do together. Under "Ask me, except for people I trust" each answer to a stranger waits for you, and so it does under "Ask me, except for people I trust and threads I'm part of", until you have approved one for that person on that thread.
 
 For answers that go out at once, choose "Never ask me" under [Sending mail](approve-or-discard-held-mail.md#have-less-mail-held). **That applies to all mail the bot writes for you, not only to strangers**, and it can agree to a price or a date. If your operator does not allow the choice, the answers wait.
 
@@ -59,7 +59,7 @@ Mail from somebody on your list of quiet senders is stored without an answer.
 
 ## Turn it off
 
-Choose "Ask me before answering" on the same card, and save. First mails wait for you again. Threads that exist go on: people on them are still answered. To stop one, write `!istota off` in the first line of a mail on the thread, with your bot's name.
+Choose "Ask before reading it" on the same card, and save. First mails wait for you again. Threads that exist go on: people on them are still answered. To stop one, write `!istota off` in the first line of a mail on the thread, with your bot's name.
 
 ## Related
 

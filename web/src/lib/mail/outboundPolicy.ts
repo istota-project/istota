@@ -23,25 +23,22 @@ export const OUTBOUND_POLICY_TEXT: Record<
   off: {
     label: 'Never ask me',
     adminLabel: 'Never ask',
-    description:
-      'Istota sends mail to anyone without asking you first, including replies that agree to a time, a price or a commitment.',
+    description: 'All mail goes out at once, to anyone.',
   },
   outside_threads: {
     label: "Ask me, except for people I trust and threads I'm part of",
     adminLabel: 'Ask first, except for trusted people and threads the user is part of',
-    description:
-      'Mail to people on your trusted list goes out at once, and so does mail on a thread you are part of: one you started, a held mail you approved, or one where you said yes to someone new. Anything else waits for you. On a thread, Istota can agree to a time, a price or a commitment without asking you first.',
+    description: 'Threads you started or approved',
   },
   untrusted: {
     label: 'Ask me, except for people I trust',
     adminLabel: 'Ask first, except for trusted people',
-    description:
-      'Mail to people on your trusted list goes out at once. Anything else waits for you to approve it.',
+    description: 'Only mail to your trusted list goes out at once.',
   },
   all: {
     label: 'Ask me before every mail',
     adminLabel: 'Ask first for every mail',
-    description: 'Every mail to someone other than you waits for you to approve it.',
+    description: 'Trusted people included.',
   },
 };
 
@@ -60,16 +57,23 @@ export function adminPolicyLabel(value: string): string {
 }
 
 /**
- * A level's description. For `outside_threads` it says how long a thread stays
- * open, from `[email] thread_grant_idle_days` (`0` never lapses); with no
- * number known the sentence is left out rather than guessed.
+ * A level's description. For `outside_threads` it says when a thread lapses,
+ * from `[email] thread_grant_idle_days`; `0` never lapses, and with no number
+ * known nothing is said.
  */
 export function policyDescription(value: OutboundPolicy, idleDays?: number | null): string {
   const text = OUTBOUND_POLICY_TEXT[value].description;
-  if (value !== 'outside_threads' || idleDays == null || idleDays < 0) return text;
-  if (idleDays === 0) return `${text} A thread never goes back to approval on its own.`;
+  if (value !== 'outside_threads') return text;
+  if (idleDays == null || idleDays <= 0) return `${text}.`;
   const days = idleDays === 1 ? '1 day' : `${idleDays} days`;
-  return `${text} A thread goes back to approval after ${days} with no mail from Istota to that person.`;
+  return `${text}, for ${days} after Istota's last mail.`;
+}
+
+/** The level that applies to a stored value: unset or unknown takes the default, raised to the floor. */
+export function resolvePolicy(stored: string, fallback: string, floor: string): OutboundPolicy {
+  const least = isOutboundPolicy(floor) ? floor : 'untrusted';
+  const value = isOutboundPolicy(stored) ? stored : isOutboundPolicy(fallback) ? fallback : least;
+  return belowFloor(value, least) ? least : value;
 }
 
 /** Whether `value` would loosen `floor`; `''` and unknown values never do. */

@@ -615,18 +615,18 @@
           </Field>
           {#if showCorrespondence}
             <Field
-              label="Mail from people they don't know"
+              label="First mail from someone new"
               badge={badge('answer_unknown_senders')}
               hint={hint(
                 'answer_unknown_senders',
-                'A first mail to their Istota address from someone with no trust and no thread. Self-claims and flagged senders are still held. Spam, bulk mail, mail over the limits and mail from quiet senders is filed without an answer, and mail Istota should not answer alone is passed on.',
+                'A first mail to their Istota address from someone with no trust and no thread. Whether the reply then waits is Outbound approval. Self-claims and flagged senders are still held. Spam, bulk mail, mail over the limits and mail from quiet senders is filed without an answer, and mail Istota should not answer alone is passed on.',
               )}
               error={errors.answer_unknown_senders}
             >
               <Select
                 value={choiceValue(form.answer_unknown_senders)}
                 options={unknownSenderOptions}
-                ariaLabel="Mail from people they don't know"
+                ariaLabel="First mail from someone new"
                 fullWidth
                 disabled={locked('answer_unknown_senders')}
                 onValueChange={(v) => {
@@ -635,7 +635,7 @@
               />
             </Field>
             <Field
-              label="Their profile on correspondents' turns"
+              label="Their profile when answering others"
               badge={badge('correspondent_user_md')}
               hint={hint(
                 'correspondent_user_md',
@@ -646,7 +646,7 @@
               <Select
                 value={choiceValue(form.correspondent_user_md)}
                 options={profileOnTurnOptions}
-                ariaLabel="Their profile on correspondents' turns"
+                ariaLabel="Their profile when answering others"
                 fullWidth
                 disabled={locked('correspondent_user_md')}
                 onValueChange={(v) => {

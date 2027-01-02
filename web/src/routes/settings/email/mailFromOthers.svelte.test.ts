@@ -1,6 +1,6 @@
 /**
- * Settings > Email, Mail from other people: whether a stranger's first mail is
- * answered without asking, and whether USER.md loads on a correspondent's turn
+ * Settings > Email: whether a stranger's first mail is read without asking, what
+ * that and the sending level do together, and whether USER.md loads on a correspondent's turn
  * (the mail-answer-unknown-senders spec, Stage 4). Each default names what it
  * resolves to; the profile default follows the answering choice in the form.
  */
@@ -106,8 +106,9 @@ const person: User = {
 };
 
 // Both fields have a hint, whose "?" is part of the label.
-const ANSWER = "Mail from people you don't know";
-const PROFILE = "Your profile on correspondents' turns";
+const ANSWER = 'First mail from someone new';
+const SENDING = 'Sending mail';
+const PROFILE = 'Your profile when answering others';
 
 async function mount() {
   render(Harness, { component: EmailPage, layout: SettingsLayout, user: person });
@@ -136,25 +137,21 @@ beforeEach(() => {
 describe('the Mail from other people card', () => {
   it('names what each default resolves to', async () => {
     await mount();
-    expect(trigger(ANSWER)).toHaveTextContent(
-      'Use the default for this server (Ask me before answering)',
-    );
-    expect(trigger(PROFILE)).toHaveTextContent('Use the default (Include my profile)');
+    expect(trigger(ANSWER)).toHaveTextContent('Default (Ask before reading it)');
+    expect(trigger(PROFILE)).toHaveTextContent('Default (Include my profile)');
   });
 
   it('follows an install that answers strangers by default', async () => {
     current.profile = profile({ answer_unknown_senders_default: true });
     await mount();
-    expect(trigger(ANSWER)).toHaveTextContent(
-      'Use the default for this server (Answer without asking)',
-    );
-    expect(trigger(PROFILE)).toHaveTextContent('Use the default (Leave my profile out)');
+    expect(trigger(ANSWER)).toHaveTextContent('Default (Read it and write a reply)');
+    expect(trigger(PROFILE)).toHaveTextContent('Default (Leave my profile out)');
   });
 
   it('moves the profile default with the answering choice, and saves only that field', async () => {
     await mount();
-    await pick(ANSWER, 'Answer without asking');
-    expect(trigger(PROFILE)).toHaveTextContent('Use the default (Leave my profile out)');
+    await pick(ANSWER, 'Read it and write a reply');
+    expect(trigger(PROFILE)).toHaveTextContent('Default (Leave my profile out)');
     await fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
     await waitFor(() =>
       expect(api.updateProfile).toHaveBeenCalledExactlyOnceWith({
@@ -167,7 +164,7 @@ describe('the Mail from other people card', () => {
     current.profile = profile({ answer_unknown_senders: 'on', correspondent_user_md: '' });
     await mount();
     await pick(PROFILE, 'Include my profile');
-    await pick(ANSWER, 'Use the default for this server (Ask me before answering)');
+    await pick(ANSWER, 'Default (Ask before reading it)');
     await fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
     await waitFor(() =>
       expect(api.updateProfile).toHaveBeenCalledExactlyOnceWith({
@@ -177,12 +174,34 @@ describe('the Mail from other people card', () => {
     );
   });
 
+  it('says what the reading and the sending choice do together, before a save', async () => {
+    await mount();
+    expect(screen.getByText(/^You are asked twice/)).toBeInTheDocument();
+    await pick(ANSWER, 'Read it and write a reply');
+    expect(screen.getByText(/which waits for your approval\.$/)).toBeInTheDocument();
+    await pick(SENDING, 'Never ask me');
+    expect(screen.getByText(/without you being asked/)).toBeInTheDocument();
+    await pick(ANSWER, 'Ask before reading it');
+    expect(screen.getByText(/^You are asked once/)).toBeInTheDocument();
+  });
+
+  it('counts the server floor in what it says', async () => {
+    current.profile = profile({
+      answer_unknown_senders: 'on',
+      outbound_approval: 'off',
+      outbound_approval_options: ['', 'untrusted', 'all'],
+      outbound_approval_floor: 'untrusted',
+    });
+    await mount();
+    expect(screen.getByText(/which waits for your approval\.$/)).toBeInTheDocument();
+  });
+
   it('reports a refused save', async () => {
     api.updateProfile.mockRejectedValueOnce(
       new Error('answer_unknown_senders must be one of: , on, off'),
     );
     await mount();
-    await pick(ANSWER, 'Answer without asking');
+    await pick(ANSWER, 'Read it and write a reply');
     await fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
     expect(await screen.findByText(/answer_unknown_senders must be one of/)).toBeInTheDocument();
   });
