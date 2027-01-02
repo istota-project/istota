@@ -185,7 +185,7 @@
         >
       {/if}
       {#if mode === 'web' && edition}
-        <BriefingEdition {edition} showMetadata={false} />
+        <BriefingEdition {edition} showMetadata={false} preview />
       {:else if mode === 'html' && rendered}
         <iframe title="HTML email preview" sandbox="" srcdoc={html} referrerpolicy="no-referrer"
         ></iframe>

@@ -18,6 +18,7 @@
   import { navUnreadCounts, startNavUnreadPoll, stopNavUnreadPoll } from '$lib/stores/navUnread';
   import { startNotificationPoll, stopNotificationPoll } from '$lib/stores/notifications';
   import { online, startConnectivity } from '$lib/stores/connectivity';
+  import { readingPreferencesRead } from '$lib/reading/preferences.svelte';
   import { installViewportGuard } from '$lib/viewport';
   import { installKeyboardDismiss } from '$lib/platform/input';
   import { startPushBadgeSync } from '$lib/stores/pushBadge';
@@ -278,11 +279,14 @@
 
   async function loadUser(): Promise<boolean> {
     const current = userLoads.next();
+    const applyReading = readingPreferencesRead();
     try {
       const fresh = await getMe();
       // Reported as an answer even when a newer load owns the paint: the
       // caller asked whether the server could confirm the account, and it did.
       if (!current()) return true;
+      // Before the pages are drawn, so that no text changes its look on arrival.
+      applyReading(fresh);
       user = fresh;
       live = true;
       // A retry that succeeds clears the message its own first attempt left.
@@ -341,7 +345,10 @@
         // from a fresh read, re-running everything derived from it: the
         // dashboard's greeting re-rolls on every backgrounding of an offline
         // app, with nothing having changed.
-        if (!user) user = cached;
+        if (!user) {
+          applyReading(cached);
+          user = cached;
+        }
         // Deliberately no `startNotificationPoll()` and no write back. The poll
         // would fail against the connection that just failed and back off into
         // something indistinguishable from a real outage; re-storing what the

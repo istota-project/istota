@@ -5,10 +5,10 @@
   import type { FeedEntry } from '$lib/api';
   import { updateEntryStarred } from '$lib/api';
   import { fileKind, inlineMedia, linkUrl, playerUrl, providerLabel } from '$lib/feeds/embed';
+  import ReadingBody from '$lib/components/reading/ReadingBody.svelte';
   import { withFootnotes } from '$lib/feeds/footnotes';
-  import { postLinks, watchClipped } from '$lib/feeds/prose';
+  import { watchClipped } from '$lib/feeds/prose';
   import { bodyText, postTitle, titleRepeatsBody, titleStandsForBody } from '$lib/feeds/title';
-  import '$lib/styles/feedProse.css';
   import { markReadDelay } from '$lib/stores/feeds';
   import { notifyError } from '@minot/ui/stores/notices';
 
@@ -27,7 +27,8 @@
     onViewed?: (id: number) => void;
     onStarToggle?: (id: number, starred: boolean) => void;
     onOpen?: () => void;
-    /** Off where the card shows the whole post: only the expand button opens it. */
+    /** Off where the card shows the whole post: only the expand button opens it,
+     *  and the text follows the reading preferences. */
     openOnClick?: boolean;
   } = $props();
 
@@ -343,7 +344,7 @@
       <div>
         {#if !hasHero && title}<h3 class="card-heading">{title}</h3>{/if}
         {#if entry.content}
-          <div class="excerpt prose feed-prose" use:postLinks>{@html body}</div>
+          <div class="excerpt"><ReadingBody html={body} compact={openOnClick} /></div>
         {/if}
       </div>
     </div>

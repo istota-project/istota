@@ -4,21 +4,27 @@
   import { Card, IconButton } from '@minot/ui';
   import { fileLinks } from '$lib/fileViewer/links';
   import { renderMarkdown } from '$lib/markdown';
+  import './briefingText.css';
   import SourceWarning from './SourceWarning.svelte';
 
   interface Props {
     block: BriefingDocumentBlock;
     fullContent?: boolean;
+    /** Shown while a briefing is made: as it is for everybody, whatever this
+     *  reader's preferences. */
+    preview?: boolean;
     onEdit?: () => void;
     onReadFull?: (block: BriefingDocumentBlock) => void;
   }
 
-  let { block, fullContent = false, onReadFull, onEdit }: Props = $props();
+  let { block, fullContent = false, preview = false, onReadFull, onEdit }: Props = $props();
   const content = $derived(renderMarkdown(block.body_md));
 </script>
 
 {#snippet body()}
-  <div use:fileLinks class="block-body markdown prose">{@html content}</div>
+  <div use:fileLinks class="block-body briefing-text markdown prose" class:preview>
+    {@html content}
+  </div>
 {/snippet}
 
 {#if fullContent}
@@ -57,8 +63,6 @@
 
 <style>
   .block-body {
-    font-size: var(--text-base);
-    line-height: var(--leading-normal);
     color: var(--text-reading);
     overflow-wrap: anywhere;
     min-width: 0;

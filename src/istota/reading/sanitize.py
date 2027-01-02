@@ -1,4 +1,4 @@
-"""HTML sanitization for feed entry content.
+"""HTML sanitization for feed posts and mail.
 
 ``nh3`` does the sanitising, through :mod:`istota.lib.html_clean`. Without it
 (an install lacking the ``feeds`` extra) no HTML is kept at all: the body is
@@ -11,13 +11,12 @@ from __future__ import annotations
 import html as html_module
 import re
 from functools import lru_cache
-from urllib.parse import parse_qs, urlparse
 
 from istota.lib.html_clean import HAS_NH3 as _HAS_NH3
-from istota.lib.html_clean import clean_html, drop_raw_text_elements
+from istota.lib.html_clean import ImageUrl, clean_html, drop_raw_text_elements, map_images
 
 
-# Tags safe to keep in feed content. Tightening over time is fine, but
+# Tags safe to keep in a body. Tightening over time is fine, but
 # loosening warrants a review.
 ALLOWED_TAGS = [
     "a", "abbr", "b", "blockquote", "br", "caption", "cite", "code",
@@ -44,6 +43,13 @@ ALLOWED_ATTRS = {
     "time": ["datetime"],
     "th": ["scope"],
 }
+# Which way the text runs. On blocks only, and only as `_DIRECTIONS`.
+for _tag in (
+    "blockquote", "caption", "dd", "details", "div", "dl", "dt", "figcaption",
+    "figure", "h1", "h2", "h3", "h4", "h5", "h6", "li", "ol", "p", "pre",
+    "summary", "table", "tbody", "td", "tfoot", "th", "thead", "tr", "ul",
+):
+    ALLOWED_ATTRS.setdefault(_tag, []).append("dir")
 
 # Allowed in every URL attribute. `data:` is here for the media tags only;
 # `_filter_attribute` keeps it off a link.
@@ -51,6 +57,7 @@ ALLOWED_PROTOCOLS = ["http", "https", "mailto", "data"]
 
 # Set by being there, whatever their value.
 _BOOLEAN_ATTRS = frozenset({"controls", "playsinline", "loop", "muted"})
+_DIRECTIONS = frozenset({"rtl", "ltr", "auto"})
 
 LINK_PROTOCOLS = frozenset({"http", "https", "mailto"})
 MEDIA_PROTOCOLS = frozenset(ALLOWED_PROTOCOLS)
@@ -124,21 +131,35 @@ def _filter_attribute(tag: str, name: str, value: str) -> str | None:
         return value if _scheme_allowed(value, MEDIA_PROTOCOLS) else None
     if name in _BOOLEAN_ATTRS:
         return ""
+    if name == "dir":
+        direction = value.strip().lower()
+        return direction if direction in _DIRECTIONS else None
     return value
 
 
-def sanitize_html(html: str | None) -> str | None:
+_CID = frozenset({"cid"})
+
+
+def filter_attribute_of_mail(tag: str, name: str, value: str) -> str | None:
+    """`_filter_attribute`, with ``cid:`` for the pictures."""
+    if tag == "img" and name == "src" and _scheme_allowed(value, _CID):
+        return value
+    return _filter_attribute(tag, name, value)
+
+
+def sanitize_html(html: str | None, *, keep_cid: bool = False) -> str | None:
     """Sanitise HTML for storage and for serving. Returns None for empty input.
 
-    Without nh3 the result is escaped text with no markup at all.
+    ``keep_cid`` leaves a picture its ``cid:`` address, for :func:`map_pictures`
+    to ask about. Without nh3 the result is escaped text with no markup at all.
     """
     if not html:
         return None
     if not _HAS_NH3:
-        return _text_only(html)
+        return text_only(html)
     if len(html) > _CACHED_BODY_MAX_CHARS:
-        return _clean(html)
-    return _clean_cached(html)
+        return _clean(html, keep_cid)
+    return _clean_cached(html, keep_cid)
 
 
 # The feeds API re-sanitises every stored body it serves, and the web
@@ -148,19 +169,87 @@ _CACHED_BODY_MAX_CHARS = 64 * 1024
 
 
 @lru_cache(maxsize=256)
-def _clean_cached(html: str) -> str:
-    return _clean(html)
+def _clean_cached(html: str, keep_cid: bool) -> str:
+    return _clean(html, keep_cid)
 
 
-def _clean(html: str) -> str:
+def _clean(html: str, keep_cid: bool = False) -> str:
+    if is_tangled(html):
+        return text_only(html) or ""
     cleaned = clean_html(
         html,
         tags=ALLOWED_TAGS,
         attributes=ALLOWED_ATTRS,
+        url_schemes=[*ALLOWED_PROTOCOLS, *(_CID if keep_cid else ())],
+        attribute_filter=filter_attribute_of_mail if keep_cid else _filter_attribute,
+    )
+    return _drop_leading_blanks(_ensure_video_controls(cleaned))
+
+
+def map_pictures(html: str, image_url: ImageUrl) -> tuple[str, int]:
+    """A sanitized body with its pictures' addresses replaced, and how many are
+    blocked, as ``html_clean.map_images``. Needs nh3."""
+    return map_images(
+        html, image_url,
+        tags=ALLOWED_TAGS, attributes=ALLOWED_ATTRS, url_schemes=ALLOWED_PROTOCOLS,
+    )
+
+
+_TEXT_VIEW_TAGS = ["a", "br", "p", "blockquote", "pre", "ul", "ol", "li", "hr"]
+
+
+def sanitize_text_view(html: str) -> str:
+    """The last pass over what ``text_view.as_text_view`` made of a sanitized
+    body. Needs nh3."""
+    return clean_html(
+        html,
+        tags=_TEXT_VIEW_TAGS,
+        attributes={tag: ALLOWED_ATTRS[tag] for tag in _TEXT_VIEW_TAGS if tag in ALLOWED_ATTRS},
         url_schemes=ALLOWED_PROTOCOLS,
         attribute_filter=_filter_attribute,
     )
-    return _drop_leading_blanks(_ensure_video_controls(cleaned))
+
+
+# nh3 looks through all that is open for an end tag, and opens an inline element
+# nobody closed again in every block that follows, so a few kilobytes can take it
+# minutes or gigabytes. No post comes near these; one that does is its words.
+_MAX_NESTING = 1000
+_MAX_REOPENED = 2_000_000
+_TAG_RE = re.compile(r"<(/?)([A-Za-z][^\t\n\f\r />]*)")
+REOPENED = frozenset({"a", "b", "code", "em", "i", "s", "small", "strong", "u"})
+# Closed by the next one, or never open.
+_NOT_NESTED = frozenset({
+    "area", "base", "br", "col", "dd", "dt", "embed", "hr", "img", "input", "li",
+    "link", "meta", "option", "p", "param", "source", "tbody", "td", "tfoot",
+    "th", "thead", "tr", "track", "wbr",
+})
+
+
+def is_tangled(html: str, *, reopened: frozenset[str] = REOPENED) -> bool:
+    """``reopened`` names the elements above that the allowlist keeps. A removed
+    one is parsed under another name, and not reopened."""
+    opened: dict[str, int] = {}
+    tags = nesting = inline = most_inline = 0
+    for tag in _TAG_RE.finditer(html):
+        tags += 1
+        name = tag[2].lower()
+        if name in _NOT_NESTED:
+            continue
+        if not tag[1]:
+            opened[name] = opened.get(name, 0) + 1
+            step = 1
+        elif opened.get(name):
+            opened[name] -= 1
+            step = -1
+        else:
+            continue
+        nesting += step
+        if nesting > _MAX_NESTING:
+            return True
+        if name in reopened:
+            inline += step
+            most_inline = max(most_inline, inline)
+    return most_inline * tags > _MAX_REOPENED
 
 
 _LEADING_TAG_RE = re.compile(r'<(/?)([a-z][a-z0-9]*)(?:"[^"]*"|[^">])*>')
@@ -230,7 +319,7 @@ def _ensure_video_controls(html: str) -> str:
     return _VIDEO_TAG_RE.sub(_add, html)
 
 
-def _text_only(html: str) -> str | None:
+def text_only(html: str) -> str | None:
     """The body as escaped text, for an install without nh3."""
     text = html_to_text(drop_raw_text_elements(html))
     if not text:
@@ -247,170 +336,10 @@ def html_to_text(html: str | None) -> str | None:
     """
     if not html:
         return None
-    text = re.sub(r"<[^>]+>", " ", html)
+    # Only up to the last ">": after it the pattern matches nothing, and looks
+    # to the end of the text for every "<".
+    end = html.rfind(">") + 1
+    text = re.sub(r"<[^>]+>", " ", html[:end]) + html[end:]
     text = html_module.unescape(text)
     text = re.sub(r"\s+", " ", text).strip()
     return text or None
-
-
-_IMG_SRC_RE = re.compile(r'<img[^>]+src=["\']([^"\']+)["\']', re.IGNORECASE)
-
-
-def extract_images(html: str | None) -> list[str]:
-    """Pull all ``<img src="...">`` URLs out of HTML in document order."""
-    if not html:
-        return []
-    return _IMG_SRC_RE.findall(html)
-
-
-# -- image de-duplication -----------------------------------------------------
-#
-# Feeds routinely reference the same picture more than once: the Guardian
-# emits several ``<media:content>`` variants of one photo at different widths
-# (``?width=140`` … ``?width=700``), and WordPress feeds (PetaPixel) embed the
-# lead image in the article body while also surfacing it as the hero. The
-# helpers below let the RSS poller collapse resolution variants and drop the
-# hero copy from the body without touching genuine inline images.
-
-# Query params that only vary the rendered size/signature of an image, never
-# its identity. Two URLs that share a path and differ only in these are the
-# same image.
-_RESIZE_QUERY_KEYS = frozenset(
-    {
-        "width", "w", "height", "h", "quality", "q", "dpr", "fit", "auto",
-        "s", "sig", "signature", "crop", "resize", "size", "fm", "format",
-    }
-)
-
-_IMG_EXT_RE = re.compile(r"\.(jpe?g|png|gif|webp|avif|bmp|svg|tiff?)$", re.IGNORECASE)
-
-# Tumblr's NPF media URLs put the rendered size in the *path*, not the query,
-# and serve the same file from numbered CDN shards:
-#
-#   https://64.media.tumblr.com/<media-key>/<post-key>-NN/s500x750/<hash>.jpg
-#          └ shard                                        └ size    └ content hash
-#
-# Neither the shard nor the size changes which picture it is, so both are
-# normalised away. The filename is a content hash, which is what actually
-# identifies the image (ISSUE-162).
-_TUMBLR_MEDIA_HOST_RE = re.compile(r"^(?:\d+\.)?media\.tumblr\.com$", re.IGNORECASE)
-_TUMBLR_SIZE_SEGMENT_RE = re.compile(r"^s(\d+)x(\d+)$", re.IGNORECASE)
-
-
-def _tumblr_identity(netloc: str, path: str) -> str:
-    """Canonical ``media.tumblr.com`` path with the size segment removed."""
-    segments = [
-        seg for seg in path.split("/") if not _TUMBLR_SIZE_SEGMENT_RE.match(seg)
-    ]
-    return "media.tumblr.com" + "/".join(segments)
-
-
-def image_identity(url: str) -> str:
-    """A dedup key that treats resolution variants of one image as equal.
-
-    For a URL whose path ends in an image extension, the identity is
-    ``netloc + path`` — the query string (width, quality, CDN signature) is
-    ignored, so ``…/3049.jpg?width=140`` and ``…/3049.jpg?width=700`` collapse.
-    Tumblr media URLs additionally drop the CDN shard and the ``/sWxH/`` size
-    segment, which are the two axes a reblogged photo varies on.
-    For anything else (e.g. ``image.php?id=1``) the full URL is the identity,
-    so images distinguished purely by query are not wrongly merged.
-    """
-    if not url:
-        return url
-    parsed = urlparse(url)
-    if _TUMBLR_MEDIA_HOST_RE.match(parsed.netloc):
-        return _tumblr_identity(parsed.netloc, parsed.path)
-    if _IMG_EXT_RE.search(parsed.path):
-        return f"{parsed.netloc}{parsed.path}"
-    return url
-
-
-def _url_width(url: str) -> int:
-    """Best-effort pixel width for an image URL (0 when unknown).
-
-    Reads a resize query param (``width=`` / ``w=``) or, for tumblr media
-    URLs, the ``/sWxH/`` path segment — so the largest rendition wins when
-    variants of one photo collapse.
-    """
-    parsed = urlparse(url)
-    query = parse_qs(parsed.query)
-    for key in ("width", "w"):
-        values = query.get(key)
-        if values:
-            try:
-                return int(values[0])
-            except (ValueError, TypeError):
-                continue
-    if _TUMBLR_MEDIA_HOST_RE.match(parsed.netloc):
-        for seg in parsed.path.split("/"):
-            match = _TUMBLR_SIZE_SEGMENT_RE.match(seg)
-            if match:
-                return int(match.group(1))
-    return 0
-
-
-def dedupe_image_variants(urls: list[str]) -> list[str]:
-    """Collapse resolution variants of the same image, keeping the widest.
-
-    Order is preserved by first occurrence of each distinct image. Within a
-    group of variants the widest (largest ``width=``/``w=``) URL wins, so the
-    hero renders at the best available resolution.
-    """
-    best: dict[str, tuple[int, str]] = {}
-    order: list[str] = []
-    for url in urls:
-        ident = image_identity(url)
-        width = _url_width(url)
-        if ident not in best:
-            best[ident] = (width, url)
-            order.append(ident)
-        elif width > best[ident][0]:
-            best[ident] = (width, url)
-    return [best[ident][1] for ident in order]
-
-
-_IMG_TAG_RE = re.compile(r"<img\b[^>]*>", re.IGNORECASE)
-_SRC_ATTR_RE = re.compile(r'src\s*=\s*["\']([^"\']+)["\']', re.IGNORECASE)
-_EMPTY_ANCHOR_RE = re.compile(r"<a\b[^>]*>\s*</a>", re.IGNORECASE)
-_EMPTY_WRAPPER_RE = re.compile(
-    r"<(p|figure|picture|div|span)\b[^>]*>\s*</\1>", re.IGNORECASE
-)
-# A no-break space beside a removed image counts as empty. One in a block of its
-# own is the author's spacing and stays.
-_REMOVED = "\x00"
-_REMOVED_BESIDE_SPACE_RE = re.compile(
-    r"(?<=>)(?:\s|&nbsp;)*\x00(?:\s|&nbsp;|\x00)*(?=</)"
-)
-
-
-def remove_images(html: str | None, urls: list[str]) -> str | None:
-    """Remove ``<img>`` tags whose src matches any URL in ``urls``.
-
-    Matching is by :func:`image_identity`, so a body image is dropped even if
-    it's stored at a different resolution than the hero. Only the listed
-    images are removed — every other inline image stays put. Wrapper elements
-    (``<a>``, ``<p class="feature-image">``, ``<figure>``) left empty by the
-    removal are cleaned up so no dangling link or blank block remains.
-    """
-    if not html or not urls:
-        return html
-    targets = {image_identity(u) for u in urls}
-
-    def _strip(match: re.Match) -> str:
-        tag = match.group(0)
-        src = _SRC_ATTR_RE.search(tag)
-        if src and image_identity(src.group(1)) in targets:
-            return _REMOVED
-        return tag
-
-    out = _IMG_TAG_RE.sub(_strip, html)
-    out = _REMOVED_BESIDE_SPACE_RE.sub("", out).replace(_REMOVED, "")
-    # Collapse wrappers our removal emptied; loop for nesting (a → p → figure).
-    for _ in range(3):
-        collapsed = _EMPTY_ANCHOR_RE.sub("", out)
-        collapsed = _EMPTY_WRAPPER_RE.sub("", collapsed)
-        if collapsed == out:
-            break
-        out = collapsed
-    return out

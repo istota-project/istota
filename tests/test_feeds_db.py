@@ -547,7 +547,7 @@ class TestInitDb:
         import json
         import sqlite3
 
-        from istota.feeds.sanitize import image_identity
+        from istota.feeds.image_urls import image_identity
 
         path = tmp_path / "feeds.db"
         feeds_db.init_db(path)  # current schema…
@@ -1229,7 +1229,7 @@ class TestEntryImageIndex:
         )
 
     def test_insert_records_normalised_keys(self, tmp_path):
-        from istota.feeds.sanitize import image_identity
+        from istota.feeds.image_urls import image_identity
 
         path, feed_id, _, _ = self._seed_two_feeds(tmp_path)
         url = "https://64.media.tumblr.com/aaa/bbb-01/s500x750/hash.jpg"
@@ -1302,7 +1302,7 @@ class TestEntryImageIndex:
 
     def test_image_key_owners_filters_by_window_and_scope(self, tmp_path):
         from istota.feeds.image_dedupe import parse_seen_ts
-        from istota.feeds.sanitize import image_identity
+        from istota.feeds.image_urls import image_identity
 
         path, feed_a, feed_b, cat_id = self._seed_two_feeds(tmp_path)
         url = "https://64.media.tumblr.com/aaa/bbb-01/s500x750/hash.jpg"
@@ -1348,7 +1348,7 @@ class TestEntryImageIndex:
 
     def test_image_key_owners_chunks_large_key_lists(self, tmp_path):
         """More keys than SQLite's variable limit must not raise."""
-        from istota.feeds.sanitize import image_identity
+        from istota.feeds.image_urls import image_identity
 
         path, feed_id, _, _ = self._seed_two_feeds(tmp_path)
         urls = [

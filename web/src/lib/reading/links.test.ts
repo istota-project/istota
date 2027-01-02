@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { postLinks } from './prose';
+import { bodyLinks } from './links';
 
 afterEach(() => {
   document.body.innerHTML = '';
@@ -18,7 +18,7 @@ it('follows a link inside the post to its own copy of the place', () => {
   const reader = document.body.lastElementChild as HTMLElement;
   const note = reader.querySelector('p')!;
   note.scrollIntoView = vi.fn();
-  postLinks(reader);
+  bodyLinks(reader);
 
   const link = reader.querySelector('a')!;
   expect(click(link).defaultPrevented).toBe(true);
@@ -30,7 +30,7 @@ it('follows a link inside the post to its own copy of the place', () => {
 it('opens any other link beside the app', () => {
   document.body.innerHTML = '<div><a href="https://example.com/a#b">A</a></div>';
   const post = document.body.firstElementChild as HTMLElement;
-  postLinks(post);
+  bodyLinks(post);
   const link = post.querySelector('a')!;
   link.addEventListener('click', (e) => e.preventDefault());
   click(link);

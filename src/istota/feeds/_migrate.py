@@ -23,6 +23,7 @@ from typing import Any
 import tomli
 
 from istota.feeds import db as feeds_db
+from istota.feeds.image_urls import dedupe_image_variants, remove_images
 from istota.feeds.models import (
     FeedsContext,
     default_poll_interval_for,
@@ -32,12 +33,8 @@ from istota.feeds.models import (
     normalize_feed_url,
     parse_image_urls,
 )
-from istota.feeds.sanitize import (
-    dedupe_image_variants,
-    html_to_text,
-    remove_images,
-)
 from istota.lib.timestamps import iso_now as _iso_now
+from istota.reading.sanitize import html_to_text
 
 
 logger = logging.getLogger(__name__)
@@ -460,7 +457,7 @@ def backfill_image_dedup(ctx: FeedsContext) -> dict | None:
 
     This one-shot backfill re-runs the body-side dedup over every stored
     entry: for each row it re-collapses ``image_urls`` variants and removes
-    those images from ``content_html`` (by :func:`sanitize.image_identity`,
+    those images from ``content_html`` (by :func:`image_urls.image_identity`,
     so a differently-sized body copy still matches). Genuine mid-article
     inline images — anything not promoted to the hero set — are left alone.
     ``content_text`` is recomputed from the rewritten HTML so search stays

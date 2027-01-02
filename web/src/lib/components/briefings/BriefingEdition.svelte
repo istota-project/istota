@@ -4,6 +4,7 @@
   import { fileLinks } from '$lib/fileViewer/links';
   import { renderMarkdown } from '$lib/markdown';
   import BriefingBlockCard from './BriefingBlockCard.svelte';
+  import './briefingText.css';
   import SourceWarning from './SourceWarning.svelte';
   import { channelLabel } from './settings/briefingSettings';
   import type { Snippet } from 'svelte';
@@ -11,6 +12,7 @@
   let {
     edition,
     showMetadata = true,
+    preview = false,
     editableBlockIds = [],
     onEditBlock,
     meta,
@@ -20,6 +22,8 @@
     meta?: Snippet;
     actions?: Snippet;
     showMetadata?: boolean;
+    /** See `BriefingBlockCard`. */
+    preview?: boolean;
     editableBlockIds?: number[];
     onEditBlock?: (blockId: number) => void;
   } = $props();
@@ -83,6 +87,7 @@
       {#each document.blocks as block}
         <BriefingBlockCard
           {block}
+          {preview}
           onReadFull={readFull}
           onEdit={onEditBlock && editableBlockIds.includes(block.block_id)
             ? () => onEditBlock?.(block.block_id)
@@ -91,7 +96,7 @@
       {/each}
     </CardGrid>
   {:else}
-    <div class="legacy markdown prose" use:fileLinks>
+    <div class="legacy briefing-text markdown prose" class:preview use:fileLinks>
       {@html renderMarkdown(edition.body_md ?? '')}
     </div>
   {/if}
@@ -107,7 +112,7 @@
     {#snippet metadata()}
       {#if fullBlock}<SourceWarning block={fullBlock} />{/if}
     {/snippet}
-    <BriefingBlockCard block={fullBlock} fullContent />
+    <BriefingBlockCard block={fullBlock} {preview} fullContent />
   </Modal>
 {/if}
 
@@ -142,8 +147,6 @@
     border-radius: var(--radius-card);
     background: var(--surface-card);
     color: var(--text-reading);
-    font-size: var(--text-base);
-    line-height: var(--leading-normal);
     overflow-wrap: anywhere;
   }
 </style>

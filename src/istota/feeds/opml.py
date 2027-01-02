@@ -30,8 +30,8 @@ from istota.feeds.models import (
     is_mail_feed_url,
     is_source_url,
     normalize_feed_url,
-    safe_http_url,
 )
+from istota.lib.web_url import safe_http_url
 
 
 _BRIDGER_RE = re.compile(

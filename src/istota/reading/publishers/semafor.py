@@ -13,7 +13,7 @@ from __future__ import annotations
 import re
 from urllib.parse import urlsplit
 
-from istota.feeds.mail.blocks import Segment, blank, drop_empty_blocks, segments_of
+from istota.reading.blocks import Segment, blank, drop_empty_blocks, segments_of
 
 _SITE = "https://semafor.com/"
 _DIVIDER = "↓"

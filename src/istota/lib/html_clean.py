@@ -11,10 +11,12 @@ textual and decides nothing about safety: ``nh3`` runs on its result.
 caller decides what is left; :func:`drop_raw_text_elements` needs no package.
 """
 
+import logging
 import re
 from collections.abc import Callable, Collection, Mapping
 from html.entities import html5 as _HTML5_REFERENCES
 from itertools import islice
+from urllib.parse import unquote
 
 try:
     import nh3
@@ -22,7 +24,10 @@ try:
 except ImportError:
     HAS_NH3 = False
 
+logger = logging.getLogger("istota.lib.html_clean")
+
 AttributeFilter = Callable[[str, str, str], str | None]
+ImageUrl = Callable[[str], str | None]
 
 # Dropped with their contents when they are closed. An opening tag alone would
 # take the rest of the body with it, and is as likely to be a post that names
@@ -99,6 +104,7 @@ def clean_html(
     attributes: Mapping[str, Collection[str]],
     url_schemes: Collection[str],
     attribute_filter: AttributeFilter | None = None,
+    set_attributes: Mapping[str, Mapping[str, str]] | None = None,
 ) -> str:
     """``html`` with only ``tags`` and ``attributes`` left. Needs ``HAS_NH3``.
 
@@ -106,6 +112,7 @@ def clean_html(
     scheme is not in ``url_schemes`` or no browser could open it. ``srcset`` is
     not checked. ``attribute_filter`` sees the decoded value of every kept
     attribute after that check, and nothing checks what it returns.
+    ``set_attributes`` are written on every element of a tag, over its own.
     """
     tags = set(tags)
     known = tags | _PARSED_BY_NAME
@@ -121,14 +128,7 @@ def clean_html(
     def _filter(tag: str, name: str, value: str) -> str | None:
         if _ALIAS in value:
             value = _ALIAS_RE.sub(r"\1", value)
-        bare, marked, _ = value.partition(_VALUE_MARK)
-        value = value.replace(_VALUE_MARK, "")
-        kept = attribute_filter(tag, name, value) if attribute_filter else value
-        if not kept or not marked:
-            return kept
-        # What had no mark gets none: it may be the host of the address.
-        start = len(bare) if kept.startswith(bare) else 0
-        return kept[:start] + _ESCAPED_VALUE_RE.sub(rf"{_VALUE_MARK}\g<0>", kept[start:])
+        return _filter_marked(attribute_filter, tag, name, value)
 
     options = dict(
         tags=tags | {_ALIAS + name for name in BLOCKS - tags},
@@ -138,6 +138,10 @@ def clean_html(
         attribute_filter=_filter,
         url_schemes=set(url_schemes),
         link_rel=None,
+        set_tag_attribute_values=(
+            {tag: dict(values) for tag, values in set_attributes.items()}
+            if set_attributes else None
+        ),
     )
     cleaned = _TAG_NAME_RE.sub(_alias, html)
     # Misnested markup (a link inside a table inside a link) parses differently
@@ -148,6 +152,105 @@ def clean_html(
         if cleaned == previous:
             break
     return cleaned.replace(_TEXT_MARK, "")
+
+
+_IMAGE_ANSWER_RE = re.compile(r"/istota/api/[!-\[\]-~]+")
+_KEPT_IMAGE_DATA_RE = re.compile(r"data:image/(?:png|jpeg|jpg|gif|webp)[;,]", re.IGNORECASE)
+_ASKED_IMAGE_RE = re.compile(r"(?:https?|cid):", re.IGNORECASE)
+# What a browser reads as the "//" of an address without a scheme.
+_NO_SCHEME_RE = re.compile(r"[/\\]{2}")
+# A browser strips these from the ends of an address, and the next from inside.
+_URL_EDGES = "".join(map(chr, range(0x21)))
+_URL_BREAKS = {ord(c): None for c in "\t\n\r"}
+# Others that load by themselves are not allowed on any tag.
+_LOADED_ATTRIBUTES = frozenset({"src", "srcset", "sizes", "poster", "background"})
+_LOADING_TAGS = frozenset({"picture", "source", "video"})
+
+
+def map_images(
+    html: str,
+    image_url: ImageUrl,
+    *,
+    tags: Collection[str],
+    attributes: Mapping[str, Collection[str]],
+    url_schemes: Collection[str],
+) -> tuple[str, int]:
+    """``html`` with each picture's address replaced, and how many are blocked.
+
+    ``image_url`` gets the address of a web or ``cid:`` picture, once for each,
+    and answers with a path below ``/istota/api/``. On any other answer, or when
+    it raises, the picture is blocked: it keeps its ``alt`` and has no ``src``.
+    Embedded PNG, JPEG, GIF and WebP stay without asking. All else that loads by
+    itself is dropped and not counted.
+
+    ``html`` is what :func:`clean_html` made with the same allowlist. That one
+    cannot do this, because it runs until the result stays the same and would
+    ask about its own answers. Needs ``HAS_NH3``.
+    """
+    blocked = 0
+
+    def _src(value: str) -> str | None:
+        nonlocal blocked
+        address = value.strip(_URL_EDGES).translate(_URL_BREAKS)
+        if _KEPT_IMAGE_DATA_RE.match(address):
+            return address
+        if _NO_SCHEME_RE.match(address):
+            address = "https://" + address[2:]
+        elif not _ASKED_IMAGE_RE.match(address):
+            return None
+        answer = _answer(image_url, address)
+        if answer is None:
+            blocked += 1
+        return answer
+
+    def _filter(tag: str, name: str, value: str) -> str | None:
+        return _src(value) if name == "src" else value
+
+    kept = {
+        tag: set(names) - _LOADED_ATTRIBUTES
+        for tag, names in attributes.items() if tag not in _LOADING_TAGS
+    }
+    kept["img"] = kept.get("img", set()) | {"src"}
+    mapped = _one_pass(_mark_escaped(html), dict(
+        tags=set(tags) - _LOADING_TAGS,
+        clean_content_tags=_DROPPED_WITH_CONTENT,
+        attributes={"*": set(), **kept},
+        attribute_filter=lambda tag, name, value: _filter_marked(_filter, tag, name, value),
+        url_schemes=set(url_schemes) | {"http", "https", "cid", "data"},
+        link_rel=None,
+    ))
+    return mapped.replace(_TEXT_MARK, ""), blocked
+
+
+def _answer(image_url: ImageUrl, address: str) -> str | None:
+    """What ``image_url`` answers, when it may be written.
+
+    nh3 keeps the old value when its filter raises, or returns what it cannot
+    encode, so neither may happen here.
+    """
+    try:
+        answer = image_url(address)
+    except Exception as e:  # noqa: BLE001 — a picture nobody answered for stays blocked
+        logger.warning("html_clean: image_url failed: %s", type(e).__name__)
+        return None
+    if not isinstance(answer, str) or not _IMAGE_ANSWER_RE.fullmatch(answer):
+        return None
+    path = unquote(re.split(r"[?#]", answer, maxsplit=1)[0])
+    return None if ".." in re.split(r"[/\\]", path) else answer
+
+
+def _filter_marked(
+    attribute_filter: AttributeFilter | None, tag: str, name: str, value: str,
+) -> str | None:
+    """``attribute_filter`` on the value without its marks, which are put back."""
+    bare, marked, _ = value.partition(_VALUE_MARK)
+    value = value.replace(_VALUE_MARK, "")
+    kept = attribute_filter(tag, name, value) if attribute_filter else value
+    if not kept or not marked:
+        return kept
+    # What had no mark gets none: it may be the host of the address.
+    start = len(bare) if kept.startswith(bare) else 0
+    return kept[:start] + _ESCAPED_VALUE_RE.sub(rf"{_VALUE_MARK}\g<0>", kept[start:])
 
 
 def _mark_escaped(html: str) -> str:

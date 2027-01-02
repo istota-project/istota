@@ -1,9 +1,12 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import type { BriefingDocument } from '$lib/api';
 import BriefingEdition from './BriefingEdition.svelte';
 import BriefingBlockCard from './BriefingBlockCard.svelte';
 import { edition } from './edition.fixture';
+import { rules } from '$lib/styles/cascade';
 
 afterEach(cleanup);
 
@@ -164,4 +167,48 @@ it('names the sources that failed and why, in the card and the viewer', async ()
   await waitFor(() =>
     expect(screen.getAllByText(/Newsletters: email fetch failed/).length).toBeGreaterThan(0),
   );
+});
+
+describe('the reading preferences', () => {
+  const sheet = rules(
+    readFileSync(join(process.cwd(), 'src/lib/components/briefings/briefingText.css'), 'utf8'),
+  );
+  const texts = (root: ParentNode) => [...root.querySelectorAll('.markdown')];
+
+  it('reach the text of a card, its full view and an older edition', async () => {
+    const { container, rerender } = render(BriefingEdition, { edition });
+    await fireEvent.click(screen.getByRole('button', { name: 'Expand Headlines <em>today</em>' }));
+    expect(texts(container)).toHaveLength(edition.document!.blocks.length);
+    expect(texts(screen.getByRole('dialog'))).toHaveLength(1);
+    for (const text of texts(document)) expect(text).toHaveClass('briefing-text');
+    for (const text of texts(document)) expect(text).not.toHaveClass('preview');
+
+    await rerender({ edition: { ...edition, document: null }, preview: true });
+    expect(container.querySelector('.legacy')).toHaveClass('briefing-text', 'preview');
+  });
+
+  it('leave a preview alone, its full view included', async () => {
+    render(BriefingEdition, { edition, preview: true });
+    await fireEvent.click(screen.getByRole('button', { name: 'Expand Headlines <em>today</em>' }));
+    for (const text of texts(document)) expect(text).toHaveClass('briefing-text', 'preview');
+  });
+
+  it('grow every size that markdown.css sets in a token, from the same value', () => {
+    const markdown = rules(
+      readFileSync(join(process.cwd(), 'src/lib/styles/markdown.css'), 'utf8'),
+    );
+    const sizes = (from: typeof sheet) =>
+      from.flatMap(({ selector, body }) =>
+        [...body.matchAll(/font-size:\s*([^;]+);/g)].map((m) => `${selector}: ${m[1]}`),
+      );
+    expect(sizes(markdown)).toEqual([
+      '.markdown h1, .markdown h2, .markdown h3, .markdown h4: var(--text-base)',
+      '.markdown table: var(--text-sm)',
+    ]);
+    expect(sizes(sheet)).toEqual([
+      '.briefing-text: calc(var(--text-base) * var(--reading-size, 1))',
+      '.briefing-text.markdown :is(h1, h2, h3, h4): calc(var(--text-base) * var(--reading-size, 1))',
+      '.briefing-text.markdown table: calc(var(--text-sm) * var(--reading-size, 1))',
+    ]);
+  });
 });

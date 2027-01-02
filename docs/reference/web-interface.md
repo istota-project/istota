@@ -193,7 +193,7 @@ On a narrow screen, the sections are behind the button at the top left.
 | Section | Contents |
 |---|---|
 | Account | Profile picture, display name, full name, email addresses, timezone, [language](languages.md), [document languages](languages.md#document-languages). Security: "Sign out everywhere", and for users with an email sign-in the login address and password |
-| Preferences | Theme and text size, unread counts, whether reading in All and Unread marks chat messages read, modules and skills to turn off, how much of outside mail shows in chat, text messages, the [quick notes](files/workspace.md#quick-notes) folder |
+| Preferences | Theme and text size, [how you read posts](#reading-preferences), unread counts, whether reading in All and Unread marks chat messages read, modules and skills to turn off, how much of outside mail shows in chat, text messages, the [quick notes](files/workspace.md#quick-notes) folder |
 | Email | Your address at Istota, [mail from people you do not know](../how-to/chat/let-istota-answer-people-you-dont-know.md), trusted and quiet senders, your [aliases](../how-to/connect/use-an-email-alias.md) where the install has them, whether [mail waits for your approval](messaging/email.md#which-outgoing-mail-waits), the [model for mail](messaging/email.md#the-model-for-mail), and your [mail accounts](../how-to/connect/connect-your-own-mail-account.md) |
 | Notifications | [Push to the iPhone app](notifications.md#push-settings) |
 | Delivery | [Where results, questions, alerts and logs go](delivery-routing.md) |
@@ -207,6 +207,26 @@ On a narrow screen, the sections are behind the button at the top left.
 | App settings | In the iPhone app only |
 
 Changing your password and "Sign out everywhere" end every session, also the one you use, and stop notifications to your phones, and notes and recordings from them, until you sign in on them again. A field marked "Set by your administrator" can be changed only by the operator.
+
+### Reading preferences
+
+The card Reading in Preferences. A change applies at once and is stored with your account, so it is the same on all your devices.
+
+| Setting | Choices | Default |
+|---|---|---|
+| Font | System, Serif, Monospace. No font is downloaded | System |
+| Size | 90, 100, 110, 120, 135 or 150% | 100% |
+| Line spacing | Tight, Normal, Loose | Normal |
+| Column width | Narrow, Normal, Wide, Full | Normal |
+
+The size is on top of Text size, which is for the whole app and for one device.
+
+| Where | What applies |
+|---|---|
+| An open post in Feeds | All four |
+| The list in Feeds | All but the column width |
+| The cards of the grid in Feeds | Nothing |
+| [Briefings](briefings.md#reading) in the web app | All but the column width. Briefings by mail do not change |
 
 ## Admin
 

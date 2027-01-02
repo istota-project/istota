@@ -33,6 +33,7 @@ from istota.feeds.image_dedupe import (
     entry_seen_ts,
     plan_suppression,
 )
+from istota.feeds.image_urls import image_identity
 from istota.feeds.models import (
     GMAIL_SOURCE_SCHEME,
     FeedsContext,
@@ -44,11 +45,11 @@ from istota.feeds.models import (
     is_mail_feed_url,
     is_source_url,
     normalize_feed_url,
-    safe_http_url,
 )
 from istota.feeds.retention import resolve_max_entries_per_feed
-from istota.feeds.sanitize import image_identity, sanitize_html
+from istota.lib.web_url import safe_http_url
 from istota.mail.gmail_api import GmailError
+from istota.reading.sanitize import sanitize_html
 from istota.webui.request_guards import BodyError, read_bounded_upload
 from istota.webui.router_stubs import (  # noqa: F401
     make_get_user_context,
