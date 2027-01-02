@@ -406,6 +406,10 @@
 {/if}
 
 <style>
+  /* Not inline, where the line's descent puts the star above its neighbours. */
+  .reader-star {
+    display: flex;
+  }
   .reader-star.starred :global(button) {
     color: var(--accent-amber);
   }
