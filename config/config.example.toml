@@ -2073,6 +2073,10 @@ timezone = "America/New_York"  # IANA timezone for briefing scheduling
                                # profile row; after that, `istota user ensure`.
 # answers_to_room = "roomtoken"  # with a group: that group's own room for notes
                                # about the account's mail
+# send_from_own_address = true  # with answers_to: what the bot writes for the account
+                               # to others leaves from the account's own address.
+                               # Needs [email] send_as. Read only before the user
+                               # has a profile row.
 # correspondent_scopes = ["calendar", "web"]  # what mail somebody else wrote may reach
                                # beyond the default: skill names, plus `web` for the
                                # native web tools. Refuses files, memory, recall and

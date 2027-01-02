@@ -4760,11 +4760,16 @@ def _admin_user_detail(conn, config, user_id: str) -> dict | None:
 
 
 def _with_options(config, detail: dict) -> dict:
+    from istota.mail import ownership
     from istota.notifications import keepers
 
     detail["options"] = _admin_user_options(config)
     with _db.get_db(config.db_path) as conn:
         detail["options"]["answers_to"] = keepers.choices(conn, config, detail["user_id"])
+        detail["options"]["own_address"] = {
+            "address": ownership.user_address(config, conn, detail["user_id"]),
+            "problem": ownership.no_user_address_reason(config, conn, detail["user_id"]),
+        }
     # The user's own skill set, as their Text messages card reads it, so the two
     # editors offer the same names.
     detail["options"]["weak_turn_options"] = _weak_turn_options(config, detail["user_id"])
@@ -22389,6 +22394,7 @@ _PROFILE_FIELD_SPECS: dict[str, dict] = {
     # Shape only: the pair is judged together, in the write's transaction.
     "answers_to":             {"type": "str"},
     "answers_to_room":        {"type": "str"},
+    "send_from_own_address":  {"type": "bool", "strict": True},
     "default_destination":    {"type": "descriptor"},
     # A canonical room token, not a descriptor: it names where a destination
     # that named no room lands, on whichever surface asks (ISSUE-477).

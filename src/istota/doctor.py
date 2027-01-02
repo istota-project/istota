@@ -13280,13 +13280,15 @@ def check_unmonitored_accounts(config: "Config", probe: bool) -> CheckResult | l
     WARNs for one that answers to nobody who could read for it, one the setting
     is stored for and not in force (an admin account, or a value that names
     nobody), and, with email on, one that holds a new sender's mail for a yes,
-    since that mail is dropped when the hold times out. Accounts are named, as
+    since that mail is dropped when the hold times out, and one set to send from
+    its own address whose mail still leaves from the bot's. Accounts are named, as
     the operator has to know which; nothing else about them is. No result at all
     on an install without such an account.
     """
     import sqlite3
     from contextlib import closing
 
+    from istota.mail import ownership
     from istota.mail.correspondence import answers_unknown_senders
     from istota.notifications import keepers
 
@@ -13313,12 +13315,20 @@ def check_unmonitored_accounts(config: "Config", probe: bool) -> CheckResult | l
                     )
                 if config.email.enabled and not answers_unknown_senders(config, account):
                     problems.append(f"{account} does not answer unknown senders, so their mail waits for a yes")
+            own_address = keepers.own_address_accounts(conn) if config.email.enabled else []
+            for account in own_address:
+                if not keepers.is_kept(conn, config, account):
+                    reason = "its own user reads it"
+                else:
+                    reason = ownership.no_user_address_reason(config, conn, account)
+                if reason:
+                    problems.append(f"{account} is set to send from its own address, with no effect: {reason}")
     except Exception as exc:  # noqa: BLE001 - a check never raises
         return CheckResult(
             name, WARN, f"could not read the accounts ({type(exc).__name__})",
             remedy="Check `runtime.framework_db`, which reports on the database itself.",
         )
-    if not accounts:
+    if not accounts and not problems:
         return []
     if not problems:
         return CheckResult(name, OK, f"{len(accounts)} account(s) nobody reads, each with somebody who receives its notices")
@@ -13330,7 +13340,8 @@ def check_unmonitored_accounts(config: "Config", probe: bool) -> CheckResult | l
         remedy=(
             "On Admin > Users, choose an enabled user or a group with members for the account to answer to, "
             "or clear the setting on an admin account. For a public address, turn on answering unknown "
-            "senders for the account: mail that waits is dropped when the confirmation times out."
+            "senders for the account: mail that waits is dropped when the confirmation times out. "
+            "Sending from the account's own address needs [email] catchall_domain and send_as."
         ),
     )
 

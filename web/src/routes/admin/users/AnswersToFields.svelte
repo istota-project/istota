@@ -1,12 +1,19 @@
 <script lang="ts">
-  import { Alert, Field, Select, type SelectOption } from '@minot/ui';
+  import { Alert, Checkbox, Field, Select, type SelectOption } from '@minot/ui';
   import type { AnswersToChoices } from '$lib/api';
-  import { answersToKind, answersToRoom, timeoutText, type AnswersToKind } from './answersTo';
+  import {
+    answersToKind,
+    answersToRoom,
+    showsOwnAddress,
+    timeoutText,
+    type AnswersToKind,
+  } from './answersTo';
 
   /**
    * Who receives an account's notices, and may answer for it, where nobody
    * signs in to it. `answers_to` and `answers_to_room` are one choice: the room
    * is one of the group's own, so changing the group takes the room with it.
+   * Sending from the account's own address belongs to the same choice.
    */
   interface Props {
     /** `''`, `user:<id>` or `group:<id>`; the part after the colon is empty until one is picked. */
@@ -22,7 +29,18 @@
     badge?: string;
     hint?: string;
     locked: boolean;
-    errors: { answers_to?: string; answers_to_room?: string };
+    /** Absent on a backend that predates the setting. */
+    ownAddress?: {
+      on: boolean;
+      stored: boolean;
+      address: string | null;
+      problem: string;
+      onChange: (on: boolean) => void;
+      badge?: string;
+      hint?: string;
+      locked: boolean;
+    };
+    errors: { answers_to?: string; answers_to_room?: string; send_from_own_address?: string };
   }
 
   let {
@@ -36,6 +54,7 @@
     badge,
     hint,
     locked,
+    ownAddress,
     errors,
   }: Props = $props();
 
@@ -75,6 +94,13 @@
     ...(roomMissing ? [{ value: room, label: 'Unavailable room' }] : []),
     ...rooms.map((r) => ({ value: r.token, label: r.name || 'Room' })),
   ]);
+
+  const showOwnAddress = $derived(
+    showsOwnAddress(value, { value: stored.value, on: ownAddress?.stored }, admin),
+  );
+  const noEffect = $derived(
+    kind === 'self' ? 'the account has a user of its own' : (ownAddress?.problem ?? ''),
+  );
 
   function pickKind(next: string) {
     if (next === answersToKind(stored.value)) onChange(stored.value, stored.room);
@@ -137,6 +163,23 @@
       disabled={locked}
       onValueChange={(token) => onChange(value, token === NO_ROOM ? '' : token)}
     />
+  </Field>
+{/if}
+{#if ownAddress && showOwnAddress}
+  <Field
+    label="Send mail from its own address"
+    checkbox
+    badge={ownAddress.badge}
+    hint={ownAddress.hint}
+    description={!noEffect
+      ? `Mail to others comes from ${ownAddress.address}, in the account’s name.`
+      : ownAddress.on
+        ? undefined
+        : `No effect: ${noEffect}.`}
+    warning={noEffect && ownAddress.on ? `No effect: ${noEffect}.` : undefined}
+    error={errors.send_from_own_address}
+  >
+    <Checkbox checked={ownAddress.on} disabled={ownAddress.locked} onchange={ownAddress.onChange} />
   </Field>
 {/if}
 {#if waitsMinutes !== null && kind !== 'self'}

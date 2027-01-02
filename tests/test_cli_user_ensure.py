@@ -448,15 +448,18 @@ class TestUserEnsureAnswersTo:
 
     def test_set_shown_kept_and_cleared(self, desk, monkeypatch, capsys):
         cfg, db_path = desk
-        assert self._run(monkeypatch, cfg, "ensure", "--answers-to", "user:alice") == 0
-        assert "answers_to: user:alice" in capsys.readouterr().out
+        assert self._run(monkeypatch, cfg, "ensure", "--answers-to", "user:alice", "--send-from-own-address") == 0
+        out = capsys.readouterr().out
+        assert "answers_to: user:alice" in out and "send_from_own_address: on" in out
         assert self._run(monkeypatch, cfg, "ensure", "--display-name", "Front desk") == 0
         capsys.readouterr()
         assert self._run(monkeypatch, cfg, "show") == 0
         shown = json.loads(capsys.readouterr().out)
         assert (shown["answers_to"], shown["answers_to_room"]) == ("user:alice", "")
-        assert self._run(monkeypatch, cfg, "ensure", "--answers-to", "") == 0
-        assert user_profiles.get_profile(db_path, "frontdesk").answers_to == ""
+        assert shown["send_from_own_address"] is True
+        assert self._run(monkeypatch, cfg, "ensure", "--answers-to", "", "--no-send-from-own-address") == 0
+        profile = user_profiles.get_profile(db_path, "frontdesk")
+        assert (profile.answers_to, profile.send_from_own_address) == ("", False)
 
     @pytest.mark.parametrize(("name", "flags", "field"), [
         ("frontdesk", ("--answers-to", "alice"), "answers_to"),

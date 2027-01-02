@@ -1240,6 +1240,9 @@ export interface AdminUserProfile {
   answers_to?: string;
   /** The token of the group's room its mail notes go to, `''` for the bell alone. */
   answers_to_room?: string;
+  /** Mail to others leaves from the account's own address. Counts only with
+   *  `answers_to`. Absent on a backend that predates it. */
+  send_from_own_address?: boolean;
 }
 
 /** Whom an account can answer to, and each group's own rooms for the notes. */
@@ -1309,6 +1312,8 @@ export interface AdminUserDetail {
     answer_unknown_senders_default?: boolean;
     /** Absent on a backend that predates the setting. */
     answers_to?: AnswersToChoices;
+    /** The address `send_from_own_address` sends from, or why there is none. */
+    own_address?: { address: string | null; problem: string };
     /** How long a mail held for approval waits before it is dropped. */
     confirmation_timeout_minutes?: number;
     /** The `[email]` transport. */

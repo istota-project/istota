@@ -1354,6 +1354,7 @@ CREATE TABLE IF NOT EXISTS user_profiles (
     weak_turn_scopes TEXT,                               -- JSON array: scopes a weak-surface (SMS) turn keeps beyond the default; NULL = none
     answers_to TEXT NOT NULL DEFAULT '',                 -- who reads for an account nobody signs in to, by notifications.keepers: '' (its own user) | user:<id> | group:<id>
     answers_to_room TEXT NOT NULL DEFAULT '',            -- token of that group's own room for notes about the account's mail; '' = the bell alone
+    send_from_own_address INTEGER NOT NULL DEFAULT 0,    -- with answers_to: what the bot writes for the account to others leaves from the account's own address
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
     updated_at TEXT NOT NULL DEFAULT (datetime('now'))
 );

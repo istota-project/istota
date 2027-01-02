@@ -34,7 +34,7 @@
   import { signInStateLabel } from '$lib/admin/signInState';
   import { MailModelFields, StepUpDialog, isStepUpRefusal } from '$lib/components/settings';
   import AnswersToFields from './AnswersToFields.svelte';
-  import { answersToIncomplete, answersToKind } from './answersTo';
+  import { answersToIncomplete, answersToKind, showsOwnAddress } from './answersTo';
   import ScopeWideningField from './ScopeWideningField.svelte';
   import { adminPolicyLabel, belowFloor } from '$lib/mail/outboundPolicy';
   import {
@@ -275,6 +275,15 @@
         !!detail?.options.answers_to &&
         !alwaysDevelops &&
         answersToKind(form?.answers_to) === 'group'
+      );
+    if (field === 'send_from_own_address')
+      return (
+        !!detail?.options.own_address &&
+        showsOwnAddress(
+          form?.answers_to,
+          { value: detail.profile.answers_to, on: detail.profile.send_from_own_address },
+          alwaysDevelops,
+        )
       );
     if (field === 'disabled_modules') return !!detail?.options.modules.length;
     if (field === 'disabled_skills') return !!detail?.options.skills.length;
@@ -702,6 +711,13 @@
               choices={detail.options.answers_to}
               onChange={(value, room) => {
                 if (!form) return;
+                // An account with a user of its own has no use for the setting;
+                // leaving that choice again brings back what is stored.
+                if (form.send_from_own_address !== undefined && !locked('send_from_own_address')) {
+                  if (!value) form.send_from_own_address = false;
+                  else if (!form.answers_to && detail?.profile.answers_to)
+                    form.send_from_own_address = detail.profile.send_from_own_address;
+                }
                 form.answers_to = value;
                 form.answers_to_room = room;
               }}
@@ -710,6 +726,19 @@
               badge={badge('answers_to')}
               hint={hint('answers_to')}
               locked={locked('answers_to') || locked('answers_to_room')}
+              ownAddress={detail.options.own_address && form.send_from_own_address !== undefined
+                ? {
+                    ...detail.options.own_address,
+                    on: form.send_from_own_address,
+                    stored: !!detail.profile.send_from_own_address,
+                    onChange: (on) => {
+                      if (form) form.send_from_own_address = on;
+                    },
+                    badge: badge('send_from_own_address'),
+                    hint: hint('send_from_own_address'),
+                    locked: locked('send_from_own_address'),
+                  }
+                : undefined}
               {errors}
             />
           </section>

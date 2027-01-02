@@ -121,6 +121,9 @@ class Sender:
     #: bot box only: written as the user, whose name :func:`deliver` then shows
     #: (`_settled_sender`). Refused with an alias.
     as_user: bool = False
+    #: bot box only: a released draft, which leaves from the address it showed
+    #: even where the account's own would stand there now.
+    as_shown: bool = False
     account_id: int | None = None       # kind == "account"
     gmail_token: str | None = field(default=None, repr=False)  # gmail_api only
 
@@ -186,6 +189,7 @@ def bot_sender(email_config: "EmailConfig") -> Sender:
 
 def _asked_from(
     config: "Config", user_id: str, address: str, conn: "sqlite3.Connection | None",
+    *, released: bool,
 ) -> tuple[str | None, str | None]:
     """What ``address`` is to ``user_id`` (`ownership.may_send_as`), or why not.
 
@@ -200,7 +204,7 @@ def _asked_from(
         return ownership.BOT, None
     refused = f"Mail cannot be sent from {address[:200]!r}"
     if config.email.send_as == "off":
-        own = ownership.domain_address(config.email, address) == (
+        own = not released and ownership.domain_address(config.email, address) == (
             f"{user_id.lower()}@{config.email.bot_domain}")
         return None, (
             f"{refused}: [email] send_as is off, so everything leaves from {config.email.bot_email}"
@@ -235,6 +239,34 @@ def _user_reply_to(config: "Config", user_id: str) -> str | None:
     from istota.mail.support import per_user_address
 
     return ownership.domain_address(config.email, per_user_address(config, user_id))
+
+
+def _account_address(
+    config: "Config", user_id: str, conn: "sqlite3.Connection | None",
+) -> str | None:
+    """The address an account nobody reads writes to others from, where an admin
+    set that and it has one, else None.
+
+    A setting that cannot be read is None too: the mail then leaves from the
+    bot's address, as it would without the setting.
+    """
+    if config.email.send_as == "off" or user_id not in config.users:
+        return None
+    from istota import db
+    from istota.mail import ownership
+    from istota.notifications import keepers
+
+    try:
+        with db.get_db_if_present(config.db_path, conn) as c:
+            if c is None or not keepers.sends_from_own_address(c, config, user_id):
+                return None
+            return ownership.user_address(config, c, user_id)
+    except Exception as e:  # noqa: BLE001 — see the docstring
+        logger.warning(
+            "mail.send: whether user %s's mail leaves from their own address could not "
+            "be read (%s); it leaves from the bot's", user_id, type(e).__name__,
+        )
+        return None
 
 
 def _goes_to_others(config: "Config", user_id: str, mail: OutboundMail) -> bool:
@@ -290,11 +322,22 @@ def _settled_sender(
     From another address than ``bot_email`` the seam also writes the address,
     as `ownership.domain_address` reads it, and the envelope sender ``[email]
     send_as`` calls for.
+
+    An account nobody reads has no user to tell the bot from. Where an admin set
+    it so (`keepers.sends_from_own_address`), its mail to others is written as
+    the account, whatever the caller asked for. `system` mail is not, and a
+    released draft keeps the sender that was approved.
     """
     from istota.mail import ownership
 
     email = config.email
     given = sender.from_addr or (sender.email_config.bot_email if sender.email_config else "")
+    if (given == email.bot_email and sender.envelope_from in (None, "", email.bot_email)
+            and origin != "system" and not sender.as_shown
+            and _goes_to_others(config, user_id, mail)
+            and (own := _account_address(config, user_id, conn)) is not None):
+        given = own
+        sender = replace(sender, from_addr=own, envelope_from=None, as_user=True)
     user = config.users.get(user_id) if sender.as_user else None
     name = (user.full_name or user.display_name or user_id) if user else config.bot_name
     if (given == email.bot_email and bool(user) == sender.as_user
@@ -309,7 +352,7 @@ def _settled_sender(
                  system_caller=system_caller):
         return _Settled(sender)
 
-    kind, refusal = _asked_from(config, user_id, given, conn)
+    kind, refusal = _asked_from(config, user_id, given, conn, released=sender.as_shown)
     address = ownership.domain_address(email, given)
     if refusal is None and (sender.envelope_from or address is None):
         refusal = "The envelope sender of a mail is not a caller's to choose"
@@ -584,8 +627,8 @@ def deliver(
     closed side, so a caller that does not say holds the mail.
     ``on_hold="refuse"`` answers a hold with ``Refused("held")`` and writes
     nothing. ``conn`` is used for the gate and the draft when given (and
-    committed after a hold); otherwise one is opened, and only when the policy
-    is not ``off``.
+    committed after a hold); otherwise one is opened, for the gate only when
+    the policy is not ``off``.
 
     ``user_id`` also decides which From addresses a bot-box ``sender`` may
     carry (:func:`_settled_sender`), before anything else is asked, so a mail

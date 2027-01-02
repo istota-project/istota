@@ -84,7 +84,7 @@ class TestTheColumns:
         assert (profile.answers_to, profile.answers_to_room) == ("", "")
 
     def test_only_an_admin_may_write_them(self):
-        for field in keepers.FIELDS:
+        for field in (*keepers.FIELDS, "send_from_own_address"):
             assert field in user_profiles.ADMIN_EDITABLE_FIELDS
             assert field not in user_profiles.SELF_EDITABLE_FIELDS
 
@@ -92,7 +92,7 @@ class TestTheColumns:
         fresh = tmp_path / "fresh.db"
         db.init_db(fresh)
         with sqlite3.connect(config.db_path) as conn:
-            for field in keepers.FIELDS:
+            for field in (*keepers.FIELDS, "send_from_own_address"):
                 conn.execute(f"ALTER TABLE user_profiles DROP COLUMN {field}")
         db.init_db(config.db_path)
 
@@ -101,7 +101,8 @@ class TestTheColumns:
                 return {tuple(row[1:]) for row in conn.execute("PRAGMA table_info(user_profiles)")}
 
         assert columns(config.db_path) == columns(fresh)
-        assert user_profiles.get_profile(config.db_path, "frontdesk").answers_to == ""
+        profile = user_profiles.get_profile(config.db_path, "frontdesk")
+        assert (profile.answers_to, profile.send_from_own_address) == ("", False)
 
 
 class TestTheTomlSeed:
@@ -111,15 +112,19 @@ class TestTheTomlSeed:
         return load_config(path)
 
     def test_it_reaches_a_new_row_through_both_seeds(self, tmp_path):
-        config = self._load(tmp_path, 'answers_to = "group:support"\nanswers_to_room = " tok "')
+        config = self._load(tmp_path, 'answers_to = "group:support"\nanswers_to_room = " tok "\n'
+                            "send_from_own_address = true")
         user = config.users["frontdesk"]
         assert (user.answers_to, user.answers_to_room) == ("group:support", "tok")
+        assert user.send_from_own_address
         db.init_db(config.db_path)
         user_profiles.import_from_user_configs(config.db_path, config.users)
         profile = user_profiles.get_profile(config.db_path, "frontdesk")
         assert (profile.answers_to, profile.answers_to_room) == ("group:support", "tok")
+        assert profile.send_from_own_address
         seeded = user_profiles.ensure_profile(config.db_path, "bookings", seed_from=user)
         assert (seeded.answers_to, seeded.answers_to_room) == ("group:support", "tok")
+        assert seeded.send_from_own_address
 
     @pytest.mark.parametrize("line", ['answers_to = "support"', "answers_to = 3", 'answers_to = "role:x"'])
     def test_a_value_that_names_nobody_is_dropped_with_a_warning(self, tmp_path, caplog, line):
@@ -130,10 +135,10 @@ class TestTheTomlSeed:
 
     def test_the_row_wins_over_the_file(self, config):
         user_profiles.update_profile(config.db_path, "frontdesk", answers_to="user:alice")
-        user = UserConfig(answers_to="user:bob")
+        user = UserConfig(answers_to="user:bob", send_from_own_address=True)
         user_profiles.merge_into_user_config(
             user_profiles.get_profile(config.db_path, "frontdesk"), user)
-        assert user.answers_to == "user:alice"
+        assert (user.answers_to, user.send_from_own_address) == ("user:alice", False)
 
 
 class TestKeepingFor:

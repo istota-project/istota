@@ -213,7 +213,8 @@ def _send_task_mail(
     room a held draft shows in when it is not the task's own (an approved post
     into an email thread room). ``thread_key`` is the thread room the mail is
     sent on, whose grants the seam reads and refreshes. The mail leaves from
-    the bot's address; the task's words never name another. A hold is announced
+    the bot's address, or an unread account's own where an admin set that; the
+    task's words never name another. A hold is announced
     before this returns; a backend's exception propagates.
 
     **Why the gate runs here as well as in the CLI verbs.** ``send``,
