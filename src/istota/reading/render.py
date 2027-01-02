@@ -81,8 +81,10 @@ def render(body: Body, options: Options) -> Reading:
             return _words_only(body, options.profile)
         html, text = cleaned.html, cleaned.text
         fell_back = not cleaned.was_read
-        if fell_back and options.profile.web_post:
-            # Nothing is lost: a post was only ever sanitized before.
+        all_hidden = not html and bool(text)
+        if options.profile.web_post and (fell_back or all_hidden):
+            # A page's own script may reveal a body it hides, and here none
+            # runs. Sanitizing alone loses nothing.
             html = sanitize_html(body.html)
             text, fell_back = html_to_text(html) or "", False
         return Reading(

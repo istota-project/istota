@@ -762,6 +762,12 @@ class TestPost:
         assert post.html == sanitize_html(html) and "x" in post.html
         assert not post.fell_back and "x" in post.text
 
+    def test_one_whose_whole_body_is_hidden_is_only_sanitized(self):
+        post = _render('<div style="display:none"><p>Low tide</p></div>', profile=POST)
+        assert post.html == "<div><p>Low tide</p></div>"
+        assert post.text == "Low tide" and not post.fell_back
+        assert _render('<img src="https://x.test/p" width="1" height="1">', profile=POST).html == ""
+
 
 class TestLetter:
     def test_no_link_and_no_sentence_goes(self):
