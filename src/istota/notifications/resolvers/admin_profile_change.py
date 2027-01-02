@@ -97,6 +97,7 @@ PLAN_FIELDS = {
     "weak_turn_scopes": "SMS access",
     "answers_to": "choice of who the account answers to",
     "answers_to_room": "room for notes about mail",
+    "send_from_own_address": "address the account's mail is sent from",
     "disabled_skills": "disabled skills",
     "disabled_modules": "disabled modules",
     "log_channel": "log room",

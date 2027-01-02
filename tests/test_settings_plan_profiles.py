@@ -332,13 +332,14 @@ def test_answers_to_snapshot_apply_with_a_keeper_from_the_same_plan(install, adm
     from istota.settings_plan.profiles import snapshot_profile
 
     _, database = install
-    assert snapshot_profile(user_profiles.UserProfile("desk"))["profile"]["answers_to"] == ""
+    snapshot = snapshot_profile(user_profiles.UserProfile("desk"))["profile"]
+    assert (snapshot["answers_to"], snapshot["send_from_own_address"]) == ("", False)
     # `desk` is planned and written before the keeper it names.
-    declared = {"desk": {"profile": {"answers_to": "user:wren"}}, "wren": {"profile": {"display_name": "Wren"}}}
+    declared = {"desk": {"profile": {"answers_to": "user:wren", "send_from_own_address": True}}, "wren": {"profile": {"display_name": "Wren"}}}
     context, operations = preview(install, declared)
     assert engine.execute_plan(operations, context).exit_code == 2
     desk = user_profiles.get_profile(database, "desk")
-    assert desk.answers_to == "user:wren"
+    assert (desk.answers_to, desk.send_from_own_address) == ("user:wren", True)
     context, operations = preview(install, {"desk": snapshot_profile(desk)})
     assert engine.execute_plan(operations, context).exit_code == 0
 

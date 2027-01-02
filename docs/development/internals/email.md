@@ -111,7 +111,7 @@ With `[security] skill_proxy_enabled = false` the skill CLIs do not learn who wr
 
 ## Accounts nobody reads
 
-`user_profiles.answers_to` names the user or group an account answers to, and `answers_to_room` one of that group's own rooms. `notifications/keepers.py` is the only reader of the two columns. The people named are the account's **keepers**, a word the interface and the user docs do not use. `is_kept` says whether an account has the setting in force, and `keeping_for` who its keepers are now. Both read the row and not the `config.users` snapshot, so a change counts at the next notice. An admin's account and a malformed value are normal accounts.
+`user_profiles.answers_to` names the user or group an account answers to, and `answers_to_room` one of that group's own rooms. `send_from_own_address` has its mail leave from its own address. `notifications/keepers.py` is the only reader of the three columns. The people named are the account's **keepers**, a word the interface and the user docs do not use. `is_kept` says whether an account has the setting in force, and `keeping_for` who its keepers are now. Both read the row and not the `config.users` snapshot, so a change counts at the next notice. An admin's account and a malformed value are normal accounts.
 
 | Seam | What it does for such an account |
 |---|---|
@@ -177,11 +177,13 @@ The poll asks `classify_recipient` right after it has read a mail, before signup
 
 The bot's mail leaves from `bot_email`, whoever it is for. A caller names another address only for an alias, or for the user's own (`mail.ownership.user_address`) with `Sender.as_user` set. The user's own without the flag is `from_not_allowed`, so the bot's name never stands beside it.
 
+For an account nobody reads with `send_from_own_address`, `deliver` turns the bot's sender into the account's own address with `as_user` set, when the mail has a recipient who is not the account and is not `system` mail. So the name, the envelope, the `sent_as` mark and a held draft follow the rules for mail written as the user. Nobody who calls `deliver` chooses this. Without an address to send from, or with a setting that cannot be read, the mail leaves from `bot_email`.
+
 `Sender.as_user` marks a mail written as the user. `deliver` takes no name from its caller. It puts the bot's name beside `bot_email` and none beside an alias. With the flag it puts the user's `full_name`, or `display_name` when that is empty, beside their address, `<user> via <bot>` beside `bot_email`, and refuses an alias.
 
 `bot_email` belongs to every user, so the seam also decides where an answer goes. It sets `Reply-To` to `per_user_address` on a mail written as the user from there, and on one the bot wrote (origin `user` or `approved`) with any recipient, Bcc included, who is not in the user's `own_addresses`. A `Reply-To` from the caller stays. An invitation goes to the user alone and gets none.
 
-A held draft stores the name it showed (`from_name`), the flag (`as_user`) and the `Reply-To`, and `from_addr` even when that is `bot_email`. Its release passes on the flag alone, so `deliver` fills in the name again. `init_db` takes the user's own address off a waiting draft without the flag, which then leaves from `bot_email`.
+A held draft stores the name it showed (`from_name`), the flag (`as_user`) and the `Reply-To`, and `from_addr` even when that is `bot_email`. Its release passes on the flag alone, so `deliver` fills in the name again, and sets `Sender.as_shown`, so that a draft shown with the bot's address is not moved to the account's. `init_db` takes the user's own address off a waiting draft without the flag, which then leaves from `bot_email`.
 
 **Delivery reports.** A report carries the text of the mail it is about, so `mail.ownership.resolve_email_owner` places it by that mail and never calls it shared. A `multipart/report` is placed before the sender is looked at, since a server may write one under a user's own address. The null return path and a `MAILER-DAEMON` or `postmaster` sender count only when the address is no user's: an automatic reply has the null path too. The Message-ID of the returned mail decides, looked up in `sent_emails`; the report's own `References` and `In-Reply-To` count only when it returns none. With no owner the answer is a private one that is in no user's scope.
 

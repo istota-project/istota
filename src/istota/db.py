@@ -984,6 +984,8 @@ def _run_migrations(conn: sqlite3.Connection) -> None:
         # '' for existing rows: every account has its own user.
         "answers_to": "TEXT NOT NULL DEFAULT ''",
         "answers_to_room": "TEXT NOT NULL DEFAULT ''",
+        # Off for existing rows: their mail goes on leaving from the bot's address.
+        "send_from_own_address": "INTEGER NOT NULL DEFAULT 0",
         # On for existing rows too: the behaviour is the default after upgrade.
         "chat_read_on_view": "INTEGER NOT NULL DEFAULT 1",
         "push_chat_alerts": "TEXT NOT NULL DEFAULT 'alerts'",

@@ -978,7 +978,7 @@ def _release(config: "Config", draft_id: int, send_lock: contextlib.ExitStack, *
             # whatever local MTA happens to be listening rather than refusing.
             # Reads as a config error, not a transient send failure.
             raise DraftError("email sending is not configured on this instance")
-        sender = mail_send.bot_sender(email_config)
+        sender = replace(mail_send.bot_sender(email_config), as_shown=True)
         if current is not None and current["from_addr"]:
             # The send seam asks again whether it may be: an alias can be
             # turned off while the draft waits.

@@ -177,6 +177,9 @@ class UserProfile:
     # and one of that group's own rooms. Read only by `notifications.keepers`.
     answers_to: str = ""
     answers_to_room: str = ""
+    # Whether what the bot writes for such an account leaves from the account's
+    # own address. Read only by `notifications.keepers`, and off for any other.
+    send_from_own_address: bool = False
 
 
 _PROFILE_COLUMNS = (
@@ -193,7 +196,7 @@ _PROFILE_COLUMNS = (
     "timezone_follow_location", "show_nav_unread_badges", "chat_read_on_view",
     "push_chat_alerts", "push_preview", "push_inbox_categories",
     "google_scopes", "quick_notes_folder", "correspondent_scopes",
-    "weak_turn_scopes", "answers_to", "answers_to_room",
+    "weak_turn_scopes", "answers_to", "answers_to_room", "send_from_own_address",
 )
 
 # Columns whose value is a JSON-encoded dict (vs the JSON-list columns).
@@ -214,6 +217,7 @@ _BOOL_COLUMN_DEFAULTS = {
     "show_nav_unread_badges": False,
     "chat_read_on_view": True,
     "push_preview": True,
+    "send_from_own_address": False,
 }
 _BOOL_COLUMNS = frozenset(_BOOL_COLUMN_DEFAULTS)
 _E164_PATTERN = re.compile(r"^\+[1-9][0-9]{7,14}$")
@@ -228,6 +232,7 @@ _E164_PATTERN = re.compile(r"^\+[1-9][0-9]{7,14}$")
 # user widening their own correspondents' reach is the wrong direction.
 # So are `answers_to` and `answers_to_room`: they name who reads the account's
 # mail and answers its questions, which nobody holding the account decides.
+# `send_from_own_address` goes with them.
 # `weak_turn_scopes` is in both: the risk is to the user's own number, and the
 # self PUT is a web session, a strong surface. `outbound_approval` is in both:
 # whether the user's own mail waits for them is their choice, and the operator
@@ -254,7 +259,7 @@ ADMIN_EDITABLE_FIELDS = (
     "disabled_skills", "disabled_modules",
     "max_foreground_workers", "max_background_workers", "sms_phone_number",
     "correspondent_scopes", "weak_turn_scopes", "language", "document_languages",
-    "answers_to", "answers_to_room",
+    "answers_to", "answers_to_room", "send_from_own_address",
 )
 
 
@@ -680,6 +685,7 @@ def _row_to_profile(row: sqlite3.Row, *, strict: bool = False) -> UserProfile:
         weak_turn_scopes=_parse_json_list(_row_get(row, "weak_turn_scopes")),
         answers_to=str(_row_get(row, "answers_to") or ""),
         answers_to_room=str(_row_get(row, "answers_to_room") or ""),
+        send_from_own_address=_coerce_bool(_row_get(row, "send_from_own_address"), False),
     )
 
 
@@ -874,6 +880,7 @@ def _seeded_profile(
         correspondent_scopes=list(_attr(seed_from, "correspondent_scopes") or []),
         answers_to=str(_attr(seed_from, "answers_to") or ""),
         answers_to_room=str(_attr(seed_from, "answers_to_room") or ""),
+        send_from_own_address=_coerce_bool(_attr(seed_from, "send_from_own_address"), False),
         routing=dict(_attr(seed_from, "routing") or {}),
         default_destination=_attr(seed_from, "default_destination") or "talk",
         outbound_approval=str(_attr(seed_from, "outbound_approval") or ""),
@@ -1449,6 +1456,7 @@ def insert_profile(conn: sqlite3.Connection, profile: UserProfile, *, replace: b
         json.dumps(_normalized_profile_value("weak_turn_scopes", profile.weak_turn_scopes)),
         _normalized_profile_value("answers_to", profile.answers_to),
         _normalized_profile_value("answers_to_room", profile.answers_to_room),
+        1 if profile.send_from_own_address else 0,
     )
     cols_sql = ", ".join(insert_cols)
     if replace:
@@ -1518,6 +1526,9 @@ def import_from_user_configs(
             correspondent_scopes=list(getattr(user_config, "correspondent_scopes", []) or []),
             answers_to=str(getattr(user_config, "answers_to", "") or ""),
             answers_to_room=str(getattr(user_config, "answers_to_room", "") or ""),
+            send_from_own_address=_coerce_bool(
+                getattr(user_config, "send_from_own_address", False), False,
+            ),
             routing=dict(getattr(user_config, "routing", {}) or {}),
             default_destination=getattr(user_config, "default_destination", "") or "talk",
             outbound_approval=str(getattr(user_config, "outbound_approval", "") or ""),
@@ -1660,6 +1671,7 @@ def merge_into_user_config(profile: UserProfile, user_config: "object") -> "obje
     setattr(user_config, "mail_model", profile.mail_model or "")
     setattr(user_config, "answers_to", profile.answers_to or "")
     setattr(user_config, "answers_to_room", profile.answers_to_room or "")
+    setattr(user_config, "send_from_own_address", bool(profile.send_from_own_address))
     setattr(
         user_config, "external_turn_display",
         profile.external_turn_display or "collapsed",

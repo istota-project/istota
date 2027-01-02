@@ -234,6 +234,17 @@ def user_address(config: Config, conn, user_id: str) -> str | None:
     return own if may_send_as(config, conn, user_id, own) == USER else None
 
 
+def no_user_address_reason(config: Config, conn, user_id: str) -> str:
+    """Why `user_address` has none for ``user_id``, for an admin; '' where it has."""
+    if user_address(config, conn, user_id) is not None:
+        return ""
+    if not config.email.catchall_domain:
+        return "[email] catchall_domain is off, so the account has no address of its own"
+    if config.email.send_as == "off":
+        return "[email] send_as is off, so everything leaves from the bot's address"
+    return f"{user_id.lower()}@{config.email.bot_domain} is an alias or a name no account can have"
+
+
 def _domain_recipient(config: Config, source: str, address: str) -> Recipient | None:
     """What one address at the bot's domain is, aliases aside; None elsewhere."""
     local, _, domain = address.rpartition("@")

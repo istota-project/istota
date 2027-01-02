@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pytest
 
-from istota import cli, db
+from istota import cli, db, user_profiles
 from istota.config import EmailConfig, UserConfig, config_from_document
 from istota.config_editor import schema
 from istota.config_mapper import collect_problems
@@ -848,6 +848,181 @@ class TestWrittenAsTheUser:
         monkeypatch.setattr(skill, "resolve_account", lambda *a, **k: account)
         answer = run(*self.SEND, "--account", "work")
         assert answer["status"] == "error" and server.mails == []
+
+
+class TestAnAccountNobodyReads:
+    """Alice's account answers to bob, and an admin had it send from its own
+    address: what the bot writes to anybody else then leaves from there."""
+
+    SEND = ("send", "--to", SUPPORT, "--subject", "Hi", "--body", "Hello.")
+
+    @pytest.fixture(autouse=True)
+    def desk(self, config):
+        config.admin_users = {"dana"}
+        for user in ("alice", "bob"):
+            user_profiles.ensure_profile(config.db_path, user, seed_from=config.users[user])
+        self._set(config)
+
+    def _set(self, config, answers_to="user:bob", own=True):
+        user_profiles.update_profile(
+            config.db_path, "alice", answers_to=answers_to, send_from_own_address=own)
+
+    def _seen(self, server):
+        message = server.last["message"]
+        return message["From"], message["Reply-To"], server.last["envelope"]
+
+    def _incoming(self, box, verb, to):  # noqa: F811
+        if verb == "send":
+            return ["--to", SUPPORT, "--subject", "s"]
+        uid = box.put(("Delivered-To", to), ("To", to), sender=SUPPORT, subject="s")
+        return [uid, *(["--to", SUPPORT] if verb == "forward" else [])]
+
+    @pytest.mark.parametrize("verb", ["send", "forward", "reply", "reply-all"])
+    @pytest.mark.parametrize("mode, seen", [
+        ("off", (AS_BOX, USERS, BOX)), ("header", (AS_USER, None, BOX)), ("full", (AS_USER, None, USERS)),
+        ("no-catchall", (AS_BOX, PLUS, BOX)), ("plus-only", (AS_BOX, PLUS, BOX)),
+    ])
+    def test_what_it_writes_to_others(self, config, server, box, run, verb, mode, seen):  # noqa: F811
+        address = _set(config, mode)
+        answer = run(verb, *self._incoming(box, verb, address), "--body", "b")
+        assert answer["status"] == "ok"
+        assert answer.get("from") == (USERS if seen[0] == AS_USER else None)
+        assert self._seen(server) == seen
+        assert len(_marks(config)) == (seen[0] == AS_USER)
+
+    def test_the_name_is_the_accounts_full_one(self, config, server, run):
+        config.users["alice"].full_name = "Front Desk"
+        run(*self.SEND)
+        assert self._seen(server)[0] == f"Front Desk <{USERS}>"
+
+    @pytest.mark.parametrize("extra", [["--as-user"], ["--from", BOX], ["--as-user", "--from", BOX]])
+    def test_a_task_changes_nothing_about_it(self, config, server, run, extra):
+        assert run(*self.SEND, *extra)["status"] == "ok"
+        assert self._seen(server) == (AS_USER, None, USERS)
+
+    @pytest.mark.parametrize("address", [f"bob@{DOMAIN}", f"billing@{DOMAIN}"])
+    def test_nor_names_another(self, config, server, run, address):
+        assert run(*self.SEND, "--from", address)["reason"] == "from_not_allowed"
+        assert server.mails == []
+
+    def test_other_mail_of_the_account_is_as_it_was(self, config, server, run, alias):
+        run("send", "--to", ALICE, "--subject", "s", "--body", "b")
+        assert self._seen(server) == (AS_BOX, None, BOX)
+        run(*self.SEND, "--from", alias)
+        assert self._seen(server) == (alias, None, alias)
+        _send(config, None, origin="system")
+        assert self._seen(server) == (AS_BOX, None, BOX)
+        account = send.Sender(backend="smtp", kind="account", email_config=get_email_config(config),
+                              from_addr="me@work.example", from_name="Work", account_id=3)
+        deliver(config, user_id="alice", sender=account, origin="user", limited=False,
+                mail=OutboundMail(to=(SUPPORT,), subject="S", body="B"))
+        assert self._seen(server)[:2] == ("Work <me@work.example>", None)
+
+    @pytest.mark.parametrize("why", ["read", "admin", "unset", "another's"])
+    def test_every_other_account_is_as_it_was(self, config, server, run, why):
+        if why == "read":
+            self._set(config, answers_to="")
+        elif why == "admin":
+            config.admin_users = {"alice"}
+        elif why == "unset":
+            self._set(config, own=False)
+        if why == "another's":
+            _send(config, None, user_id="bob")
+            assert self._seen(server) == (AS_BOX, f"bob@{DOMAIN}", BOX)
+            return
+        run(*self.SEND)
+        assert self._seen(server) == (AS_BOX, USERS, BOX)
+
+    def test_a_setting_that_cannot_be_read_does_not_stop_the_mail(self, config, server):
+        with db.get_db(config.db_path) as conn:
+            conn.execute("ALTER TABLE user_profiles DROP COLUMN send_from_own_address")
+        assert isinstance(_send(config, None), Sent)
+        assert self._seen(server) == (AS_BOX, USERS, BOX)
+
+    @pytest.mark.parametrize("approved", [False, True])
+    def test_a_turns_answer_and_a_keepers(self, config, server, approved):
+        """`email output` goes through the gate, an answer a keeper gave past it."""
+        task = _alice_task(config)
+        mail = OutboundMail(to=(SUPPORT,), subject="Re: s", body="Yes.", in_reply_to=ORDER)
+        assert isinstance(outbound._send_task_mail(config, task, mail, approved=approved), Sent)
+        assert self._seen(server) == (AS_USER, None, USERS)
+
+    @pytest.mark.parametrize("threaded", [True, False])
+    def test_a_customers_answer_reaches_the_account(
+        self, config, server, box, monkeypatch, tmp_path, threaded,  # noqa: F811
+    ):
+        import asyncio
+
+        monkeypatch.setattr("istota.executor.task_deferred_dir", lambda *a, **k: tmp_path)
+        config.users["alice"].answer_unknown_senders = "on"
+        config.email.authserv_id = "mx.example.com"
+        config.users["alice"].trusted_email_senders = [SUPPORT]
+        box.put(("To", USERS), sender=SUPPORT, subject="A question")
+        [first] = poll_emails(config)
+        with db.get_db(config.db_path) as conn:
+            task = db.get_task(conn, first)
+        body = json.dumps({"subject": None, "body": "Yes.", "format": "plain"})
+        assert asyncio.new_event_loop().run_until_complete(
+            outbound.deliver_email_result(config, task, body)) is True
+        sent = server.last["message"]
+        assert sent["From"] == AS_USER
+        chain = [("In-Reply-To", sent["Message-ID"])] if threaded else []
+        box.put(("To", sent["From"]), *chain, sender=SUPPORT, subject="Re: A question")
+        [second] = poll_emails(config)
+        with db.get_db(config.db_path) as conn:
+            answer = db.get_task(conn, second)
+        assert answer.user_id == "alice"
+        assert (answer.conversation_token == task.conversation_token) is threaded
+
+    @pytest.fixture
+    def held(self, config, run):
+        config.email.outbound_approval_floor = "untrusted"
+        return run(*self.SEND)["draft_id"]
+
+    def _draft(self, config, draft_id):
+        with db.get_db(config.db_path) as conn:
+            return drafts.get(conn, draft_id)
+
+    @pytest.mark.parametrize("meanwhile", ["nothing", "off", "read", "restart"])
+    def test_a_held_draft_goes_out_from_the_address_it_showed(self, config, server, held, meanwhile):
+        assert self._draft(config, held).from_line == AS_USER
+        if meanwhile == "off":
+            self._set(config, own=False)
+        elif meanwhile == "read":
+            self._set(config, answers_to="")
+        elif meanwhile == "restart":
+            db.init_db(config.db_path)
+        assert self._draft(config, held).from_line == AS_USER
+        drafts.release(config, held)
+        assert self._seen(server) == (AS_USER, None, USERS)
+
+    def test_or_not_at_all(self, config, server, held):
+        config.email.send_as = "off"
+        with pytest.raises(drafts.DraftError, match="send_as is off") as refused:
+            drafts.release(config, held)
+        assert "--as-user" not in str(refused.value)
+        assert self._draft(config, held).status == "pending" and server.mails == []
+
+    @pytest.mark.parametrize("flag, line", [((), None), (("--as-user",), VIA)])
+    def test_one_that_showed_the_bot_goes_out_from_the_bot(self, config, server, run, flag, line):
+        config.email.outbound_approval_floor, config.email.send_as = "untrusted", "off"
+        held = run(*self.SEND, *flag)["draft_id"]
+        assert self._draft(config, held).from_line == line
+        config.email.send_as = "full"
+        drafts.release(config, held)
+        assert self._seen(server) == (line or AS_BOX, USERS, BOX)
+
+    def test_a_named_sender_still_gets_the_hint_with_sending_off(self, config, run):
+        config.email.send_as = "off"
+        assert "no --from" in run(*self.SEND, "--as-user", "--from", USERS)["error"]
+
+    def test_what_is_held_still_turns_on_the_recipients(self, config, server, run):
+        config.email.outbound_approval_floor = "untrusted"
+        config.users["alice"].trusted_email_senders = [SUPPORT]
+        sent = run(*self.SEND)
+        assert sent["status"] == "ok", sent
+        config.users["alice"].trusted_email_senders = []
+        assert run(*self.SEND)["status"] == "held"
 
 
 # --- Drafts --------------------------------------------------------------------

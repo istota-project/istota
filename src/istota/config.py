@@ -1484,6 +1484,7 @@ class UserConfig:
     # which is what istota.notifications.keepers reads.
     answers_to: str = ""
     answers_to_room: str = ""
+    send_from_own_address: bool = False
     # How an external-origin turn renders in web chat: full | collapsed | hidden.
     # Body only — the turn itself is always in the transcript, because a bot
     # answer with no question above it is the defect the inbound mirror exists
@@ -4387,6 +4388,7 @@ def _parse_user_data(user_data: dict, user_id: str) -> UserConfig:
         mail_model=str(user_data.get("mail_model") or "").strip(),
         answers_to=_answers_to_value(user_id, user_data.get("answers_to", "")),
         answers_to_room=str(user_data.get("answers_to_room") or "").strip(),
+        send_from_own_address=bool(user_data.get("send_from_own_address", False)),
         external_turn_display=str(
             user_data.get("external_turn_display", "collapsed") or "collapsed",
         ),

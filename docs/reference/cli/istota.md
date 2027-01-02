@@ -281,6 +281,7 @@ Only the options you give are written. A repeatable option replaces the stored l
 | `--correspondent-scope NAME`, `--clear-correspondent-scopes` | Repeatable. A skill, or `web`, that someone else's mail may reach beyond the default. `files`, `memory`, `recall`, `memory_search` and `developer` are refused. See [what it can reach](../messaging/email.md#what-somebody-elses-mail-can-reach) |
 | `--answers-to HOLDER` | For an account nobody signs in to: who receives what it reports and may answer for it, `user:<user id>` or `group:<group id>`. `""` is a normal account. Refused for an admin, and for a holder who could receive nothing |
 | `--answers-to-room TOKEN` | With a group in `--answers-to`: one of that group's own rooms, for notes about the account's mail. `""` is none |
+| `--send-from-own-address`, `--no-send-from-own-address` | With `--answers-to`: what the bot writes to others for the account leaves from the account's own address, in its name. Needs `[email] send_as`. Off by default |
 | `--external-turn-display full\|collapsed\|hidden` | How much of a mail from outside is shown in web chat. `collapsed` is the default |
 | `--briefing-email-html`, `--no-briefing-email-html` | Whether briefings by mail are HTML. On by default |
 | `--disabled-module NAME` | Repeatable: `feeds`, `money`, `location`, `health`, `briefings`. `''` turns all on |

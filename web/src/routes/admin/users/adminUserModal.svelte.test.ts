@@ -711,6 +711,85 @@ describe('the admin user editor', () => {
       });
     });
 
+    describe('the address its mail is sent from', () => {
+      const LABEL = 'Send mail from its own address';
+      function sending(answers_to: string, on: boolean, problem = '', more = {}) {
+        const d = kept(answers_to, '', more);
+        d.profile.send_from_own_address = on;
+        d.options.own_address = { address: problem ? null : 'bob@bot.example.com', problem };
+        return d;
+      }
+      const box = (dialog: HTMLElement) => within(dialog).queryByRole('checkbox', { name: LABEL });
+
+      it('is offered only with somebody to answer to, and names the address', async () => {
+        const { dialog } = await open(sending('', false));
+        expect(box(dialog)).toBeNull();
+        await pick(dialog, WHO, 'A person');
+        await pick(dialog, 'Person', 'Carol');
+        expect(within(dialog).getByText(/comes from bob@bot\.example\.com/)).toBeTruthy();
+        await fireEvent.click(box(dialog)!);
+        await fireEvent.click(save(dialog));
+        await waitFor(() =>
+          expect(api.updateAdminUser).toHaveBeenCalledWith('bob', {
+            answers_to: 'user:carol',
+            answers_to_room: '',
+            send_from_own_address: true,
+          }),
+        );
+      });
+
+      it('goes off with the account’s own user, and comes back with the stored choice', async () => {
+        const { dialog } = await open(sending('user:carol', true));
+        await pick(dialog, WHO, 'Its own user');
+        expect(box(dialog)).toBeNull();
+        await pick(dialog, WHO, 'A person');
+        expect(box(dialog)).toBeChecked();
+        expect(save(dialog)).toBeDisabled();
+        await pick(dialog, WHO, 'Its own user');
+        await fireEvent.click(save(dialog));
+        await waitFor(() =>
+          expect(api.updateAdminUser).toHaveBeenCalledWith('bob', {
+            answers_to: '',
+            answers_to_room: '',
+            send_from_own_address: false,
+          }),
+        );
+      });
+
+      it('stays as provisioned, and shows a refusal while it is out of sight', async () => {
+        api.updateAdminUser.mockRejectedValueOnce(
+          new api.AdminUserWriteError('Set elsewhere.', ['send_from_own_address']),
+        );
+        const { dialog } = await open(
+          sending('user:carol', true, '', { managed: ['send_from_own_address'] }),
+        );
+        await pick(dialog, WHO, 'Its own user');
+        await fireEvent.click(save(dialog));
+        await within(dialog).findByText('Set elsewhere.');
+        expect(api.updateAdminUser).toHaveBeenCalledWith('bob', {
+          answers_to: '',
+          answers_to_room: '',
+        });
+      });
+
+      it('says why it has no effect, and lets a stray one be turned off', async () => {
+        const first = await open(sending('user:carol', true, '[email] send_as is off'));
+        expect(within(first.dialog).getByText('No effect: [email] send_as is off.')).toBeTruthy();
+        cleanup();
+        const { dialog } = await open(sending('', true));
+        expect(
+          within(dialog).getByText('No effect: the account has a user of its own.'),
+        ).toBeTruthy();
+        await fireEvent.click(box(dialog)!);
+        await fireEvent.click(save(dialog));
+        await waitFor(() =>
+          expect(api.updateAdminUser).toHaveBeenCalledWith('bob', {
+            send_from_own_address: false,
+          }),
+        );
+      });
+    });
+
     it('keeps a room and a group that are gone, and says so', async () => {
       const first = await open(kept('group:support', 'old'));
       expect(within(first.dialog).getByText(/This room is no longer available/)).toBeTruthy();

@@ -91,11 +91,12 @@ The sender says who wrote the mail:
 | Written by the bot, with anyone else on it, in Cc or Bcc too | `Istota <istota@example.com>` | The user's incoming address |
 | Written as the user, when they ask for that | `Alice Example <alice@example.com>` | None |
 | Written as the user, who has no address to send from | `Alice Example via Istota <istota@example.com>` | The user's incoming address |
+| Written by the bot for an [account nobody reads](#accounts-nobody-reads) that is set to send from its own address, with anyone else on it | `Front Desk <frontdesk@example.com>` | None |
 | From an alias | The address alone | None |
 
 - The incoming address is `alice@example.com` where the bot has a domain of its own, and `istota+alice@example.com` elsewhere. An answer sent there is the user's, also when it does not name the mail it answers. This does not depend on `send_as`. A `Reply-To` given for the mail stays as it is.
 - Somebody who writes a new mail to the bot's address, and not an answer, reaches no user in particular.
-- The bot's name never stands beside the user's address. Only a mail written as the user leaves from there, and `--from` with that address is refused without `--as-user`.
+- The bot's name never stands beside the user's address. Only a mail written as the user leaves from there, and `--from` with that address is refused without `--as-user`. The mail of an account nobody reads can leave from there too, with the account's name.
 - The user's name is the full name from their settings, or their display name when that is empty. A mail cannot be written as the user from an alias.
 - A user has no address to send from with `send_as = "off"`, or when their ID cannot be a short address, such as one with the name of the bot's mailbox.
 - The approval card and `!drafts` show the name and the address when a mail leaves from another address than the bot's, and when it is written as the user.
@@ -399,6 +400,9 @@ What is different with its mail:
 | Replies | Leave out the account's own addresses. When nobody else is on the mail, none is sent |
 | Its public address is not in its settings | Each reply goes there as well |
 | `!confirm` and `!drafts` mailed from its own address | Do nothing |
+| The sender, when an admin turns on [`send_from_own_address`](../configuration/modules-and-users.md#usersid) | What the bot writes to others for the account leaves from the account's own address, with its full name or display name |
+
+`send_from_own_address` is off by default. It changes nothing about mail to the account's own addresses alone, from an alias or from a connected account, about Istota's own mail, or about what waits for approval. Where the account [has no address to send from](#what-a-recipient-sees), its mail leaves from the bot's address, and the account's settings and `istota doctor` say why. With `send_as = "header"` the bot's address stays in the source of the mail. A draft that waits keeps the sender its card shows. If that address is no longer allowed, sending the draft is refused.
 
 Which mail waits, the limits, the quiet list and flags are the same as for any account that [answers strangers](#answering-people-the-user-does-not-know).
 
@@ -561,7 +565,7 @@ Stored mail stays in the mailbox, and the user can ask the bot to read it.
 | `email.sender_flags` | A user trusts a pattern, and flags are off |
 | `email.answer_unknown_senders_auth` | A user answers strangers, and `authserv_id` is not set. Their mail is then passed on instead of answered, and there are no flags |
 | `email.catch_all_trust` | A user trusts everybody |
-| `accounts.unmonitored` | An [account nobody reads](#accounts-nobody-reads) has nobody left to receive its notices, is an admin's, or does not answer strangers |
+| `accounts.unmonitored` | An [account nobody reads](#accounts-nobody-reads) has nobody left to receive its notices, is an admin's, does not answer strangers, or is set to send from its own address with no effect |
 | `email.shared_address` | The shared address cannot be used, or a shared block or group briefing reads mail and there is none |
 | `email.alias_config` | In catch-all mode, something around it is not in place: where the domain's mail goes, a user ID or address that cannot work there, or a setting that is read as off |
 | `email.alias_recipient_header` | In catch-all mode, the last mails to aliases named them only in To or Cc |

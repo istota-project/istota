@@ -52,8 +52,9 @@ The account's own address at Istota is `istota+frontdesk@example.com`, or `front
 5. Under "Outbound approval", choose whether replies wait. With "Ask first, except for trusted people" the people you choose approve each one, but for replies to people on the account's trusted list. With "Never ask" the bot can agree to a price or a date by itself.
 6. Under "Answers to", set "Notices and questions go to" to "A person" or "A group", and choose who. Neither can be an account that itself answers to somebody else, and All users is not on offer.
 7. With a group, choose one of its rooms under "Post mail notes in", or leave "Notifications only".
-8. Under "Model for answering mail", you can choose a model for this account's mail. A front desk with simple questions may do with a smaller one.
-9. Save. It counts for the next notice, without a restart.
+8. To have customers see the account as the sender, and not the bot, turn on "Send mail from its own address". Its mail then comes from `Front desk <frontdesk@bot.example.com>`. This needs [a domain for the bot](../connect/set-up-the-bot-mailbox.md#give-the-bot-a-domain-of-its-own) and `send_as`. If one is missing, the line under the setting says so, and the mail goes on leaving from the bot's address. The bot still signs with its own name unless the `USER.md` says otherwise.
+9. Under "Model for answering mail", you can choose a model for this account's mail. A front desk with simple questions may do with a smaller one.
+10. Save. It counts for the next notice, without a restart.
 
 If the choice is locked with "An admin account always answers for itself", [take the account off the list of admins](manage-users.md#choose-who-is-an-admin) first.
 
@@ -69,7 +70,7 @@ If the choice is locked with "An admin account always answers for itself", [take
    sudo istota doctor --only accounts.unmonitored
    ```
 
-   It warns when nobody is left to receive the notices, or when new senders are not answered.
+   It warns when nobody is left to receive the notices, when new senders are not answered, or when the account cannot send from its own address although that is turned on.
 
 If nothing arrives, look at how the mail is addressed: its To or Cc has to name the account's address at Istota, unless the bot has a domain of its own.
 

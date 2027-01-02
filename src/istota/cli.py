@@ -2537,7 +2537,7 @@ def user_ensure_updates(args):
             updates[name] = getattr(args, name)
     if getattr(args, "mail_model", None) is not None:
         updates["mail_model"] = args.mail_model
-    for name in ("answers_to", "answers_to_room"):
+    for name in ("answers_to", "answers_to_room", "send_from_own_address"):
         if getattr(args, name, None) is not None:
             updates[name] = getattr(args, name)
     if getattr(args, "external_turn_display", None) is not None:
@@ -2751,6 +2751,8 @@ def cmd_user_ensure(args):
         print(f"  answers_to: {profile.answers_to}")
     if profile.answers_to_room:
         print(f"  answers_to_room: {profile.answers_to_room}")
+    if profile.send_from_own_address:
+        print("  send_from_own_address: on")
     if profile.external_turn_display and profile.external_turn_display != "collapsed":
         print(f"  external_turn_display: {profile.external_turn_display}")
     if not profile.default_briefings:
@@ -2824,6 +2826,7 @@ def cmd_user_show(args):
         "mail_model": profile.mail_model,
         "answers_to": profile.answers_to,
         "answers_to_room": profile.answers_to_room,
+        "send_from_own_address": profile.send_from_own_address,
         "external_turn_display": profile.external_turn_display,
         "default_briefings": profile.default_briefings,
         "briefing_email_html": profile.briefing_email_html,
@@ -6098,6 +6101,16 @@ def add_user_ensure_arguments(user_ensure_parser):
     user_ensure_parser.add_argument(
         "--answers-to-room", metavar="TOKEN",
         help="With a group in --answers-to: the token of that group's own room for notes about mail; '' for none",
+    )
+    user_ensure_parser.add_argument(
+        "--send-from-own-address",
+        dest="send_from_own_address", default=None,
+        action=argparse.BooleanOptionalAction,
+        help=(
+            "With --answers-to: send what the bot writes to other people for this account "
+            "from the account's own address, in the account's name (default off). Needs "
+            "[email] send_as."
+        ),
     )
     user_ensure_parser.add_argument(
         "--default-destination",

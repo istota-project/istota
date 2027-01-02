@@ -8940,13 +8940,15 @@ const mockAdminUserWhatsApp: Record<string, { number: string; enrolled: boolean 
   bob: { number: '+15550100002', enrolled: true },
 };
 // Bookings answers to a person, Front desk to a group with a room, Help desk names a
-// room that is gone, and Lost and found a group that is.
+// room that is gone, and Lost and found a group that is. Front desk sends from its own
+// address, and Help desk cannot, as an alias has it.
 const MOCK_ANSWERS_TO: Record<string, Partial<AdminUserProfile>> = {
   bookings: { answers_to: 'user:carol' },
   frontdesk: {
     answers_to: 'group:team',
     answers_to_room: 'web-team-planning',
     answer_unknown_senders: 'on',
+    send_from_own_address: true,
   },
   helpdesk: {
     answers_to: 'group:team',
@@ -9032,6 +9034,7 @@ const mockAdminUserDetail = (userId: string): AdminUserDetail | undefined => {
     weak_turn_scopes: [],
     answers_to: '',
     answers_to_room: '',
+    send_from_own_address: false,
     ...MOCK_ANSWERS_TO[userId],
   });
   const whatsapp = mockAdminUserWhatsApp[userId];
@@ -9074,6 +9077,13 @@ const mockAdminUserDetail = (userId: string): AdminUserDetail | undefined => {
       whatsapp_enabled: true,
       developer_enabled: true,
       answers_to: mockAnswersToChoices(userId),
+      own_address:
+        userId === 'helpdesk'
+          ? {
+              address: null,
+              problem: 'helpdesk@bot.example.com is an alias or a name no account can have',
+            }
+          : { address: `${userId}@bot.example.com`, problem: '' },
       confirmation_timeout_minutes: 120,
     },
   };

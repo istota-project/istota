@@ -241,6 +241,30 @@ class TestAnswersTo:
         assert response.status_code == 200
         assert _profile(configured, "bob").answers_to == ""
 
+    async def test_the_address_an_accounts_mail_leaves_from(self, client, configured):
+        async def own_address():
+            return (await client.get(URL + "/bob")).json()["options"]["own_address"]
+
+        email = configured._config.email
+        email.enabled, email.bot_email = True, "marvin@bot.example.com"
+        email.catchall_domain, email.send_as = True, "header"
+        assert await own_address() == {"address": "bob@bot.example.com", "problem": ""}
+        email.send_as = "off"
+        answer = await own_address()
+        assert answer["address"] is None and "send_as is off" in answer["problem"]
+
+        response = await client.patch(URL + "/bob", json={"send_from_own_address": "yes"})
+        assert response.status_code == 400
+        assert response.json()["fields"] == ["send_from_own_address"]
+        # Stored without an effect: `istota doctor` says so, and the setting works once it can.
+        response = await client.patch(URL + "/bob", json={"send_from_own_address": True})
+        assert response.status_code == 200, response.text
+        assert response.json()["profile"]["send_from_own_address"] is True
+        session(client, configured, "bob")
+        response = await client.put("/istota/api/settings/profile", json={"send_from_own_address": False})
+        assert response.status_code == 400
+        assert _profile(configured, "bob").send_from_own_address is True
+
     async def test_the_list_says_who_an_account_answers_to(self, client, configured):
         from istota.groups import service
 

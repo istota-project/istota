@@ -3,9 +3,11 @@
 A front desk or a bookings address has no person behind it. Its profile row then
 names one user or one group in ``answers_to``, and these people, its keepers,
 receive what the account would tell its owner and may answer for it.
-``answers_to_room`` is one of that group's own rooms, for notes about mail.
+``answers_to_room`` is one of that group's own rooms, for notes about mail, and
+``send_from_own_address`` has what the bot writes for the account leave from the
+account's own address.
 
-This is the one module that reads the two columns; everything else asks here.
+This is the one module that reads the three columns; everything else asks here.
 The row is read at the question, as `rooms.scopes.correspondent_scopes` is,
 never the ``config.users`` snapshot, so a change applies to the next notice.
 
@@ -197,6 +199,25 @@ def is_kept(conn: sqlite3.Connection, config: Config | None, account_id: str) ->
     then come from the file the config reads them from.
     """
     return _holder(conn, config, account_id)[0] is not None
+
+
+def sends_from_own_address(conn: sqlite3.Connection, config: Config | None, account_id: str) -> bool:
+    """Whether an admin had the mail of ``account_id`` leave from its own address.
+
+    Off for an account that somebody reads, whatever is stored: there the address
+    means that its user wrote the mail. Whether it has an address to send from is
+    `mail.ownership.user_address`'s answer.
+    """
+    row = conn.execute(
+        "SELECT send_from_own_address FROM user_profiles WHERE user_id = ?", (account_id,),
+    ).fetchone()
+    return bool(row and row[0]) and is_kept(conn, config, account_id)
+
+
+def own_address_accounts(conn: sqlite3.Connection) -> list[str]:
+    """Every account `sends_from_own_address` is stored for, in force or not, sorted."""
+    rows = conn.execute("SELECT user_id FROM user_profiles WHERE send_from_own_address <> 0 ORDER BY user_id")
+    return [row[0] for row in rows]
 
 
 def accounts_with_the_setting(conn: sqlite3.Connection) -> list[str]:

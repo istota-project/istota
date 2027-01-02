@@ -79,6 +79,27 @@ def test_unknown_senders_matter_only_where_mail_is_read(config):
     assert _check(config)[0].status == doctor.OK
 
 
+@pytest.mark.parametrize("answers_to, email, said", [
+    ("user:alice", {}, None),
+    ("user:alice", {"send_as": "off"}, "send_as is off"),
+    ("user:alice", {"catchall_domain": False}, "catchall_domain is off"),
+    ("", {}, "its own user reads it"),
+    ("", {"enabled": False}, None),
+])
+def test_an_own_address_that_has_no_effect(config, answers_to, email, said):
+    config.email.bot_email = "marvin@bot.example.com"
+    config.email.catchall_domain, config.email.send_as = True, "header"
+    for name, value in email.items():
+        setattr(config.email, name, value)
+    user_profiles.update_profile(config.db_path, "frontdesk", answers_to=answers_to, send_from_own_address=True)
+    results = _check(config)
+    if said is None:
+        assert [r.status for r in results] == ([doctor.OK] if answers_to else [])
+    else:
+        assert results[0].status == doctor.WARN
+        assert "frontdesk" in results[0].detail and said in results[0].detail
+
+
 def test_every_account_and_problem_is_in_one_line(config):
     _write(config, "frontdesk", "user:nobody")
     _write(config, "bookings", "user:alice")
