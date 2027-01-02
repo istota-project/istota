@@ -126,6 +126,9 @@ describe('briefing delivery previews', () => {
       screen.getAllByText('Placeholder: no saved edition content for this block.'),
     ).toHaveLength(3);
     expect(screen.queryByText(/Invalid Date/)).toBeNull();
+    expect(document.querySelector('.ui-viewer-metadata')).toHaveTextContent(
+      'morning · No saved content yet',
+    );
   });
 
   it('ignores late archive and render responses after selection or unmount', async () => {

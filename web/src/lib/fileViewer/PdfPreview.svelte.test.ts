@@ -43,7 +43,7 @@ describe('PDF lifecycle', () => {
     const canvas = document.querySelector('canvas')!;
     expect(canvas.width * canvas.height).toBeLessThanOrEqual(8_000_000);
     expect(Math.max(canvas.width, canvas.height)).toBeLessThanOrEqual(4096);
-    await fireEvent.click(screen.getByRole('button', { name: 'Next page' }));
+    view.component.goToPage(2);
     await waitFor(() => expect(getPage).toHaveBeenLastCalledWith(2));
     view.unmount();
     expect(destroy).toHaveBeenCalledOnce();
@@ -184,23 +184,10 @@ describe('PDF page zoom', () => {
     expect(pageWidth()).toBe(800);
   });
 
-  it('zooms from the page controls', async () => {
-    await open();
-    const zoomOut = screen.getByRole('button', { name: 'Zoom out' }) as HTMLButtonElement;
-    expect(zoomOut.disabled).toBe(true);
-    await fireEvent.click(screen.getByRole('button', { name: 'Zoom in' }));
-    await settledAt(800 * KEY_ZOOM_STEP);
-    await fireEvent.click(zoomOut);
-    await settledAt(800);
-  });
-
   it('keeps a deep zoom inside the scale range and the canvas caps', async () => {
     const { page } = await open();
     for (let i = 0; i < 12; i++) await fireEvent.keyDown(page, { key: '+' });
     await settledAt(800 * MAX_SCALE);
-    expect((screen.getByRole('button', { name: 'Zoom in' }) as HTMLButtonElement).disabled).toBe(
-      true,
-    );
     const canvas = document.querySelector('canvas')!;
     expect(Math.max(canvas.width, canvas.height)).toBeLessThanOrEqual(4096);
     expect(canvas.width * canvas.height).toBeLessThanOrEqual(8_000_000);
@@ -275,7 +262,7 @@ describe('PDF page zoom', () => {
     const { view, page } = await open();
     await fireEvent.keyDown(page, { key: '+' });
     await settledAt(800 * KEY_ZOOM_STEP);
-    await fireEvent.click(screen.getByRole('button', { name: 'Next page' }));
+    view.component.goToPage(2);
     await waitFor(() => expect(getPage).toHaveBeenLastCalledWith(2));
     await settledAt(800 * KEY_ZOOM_STEP);
     await view.rerender({ url: '/other.pdf' });

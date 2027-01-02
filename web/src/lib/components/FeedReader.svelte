@@ -398,12 +398,6 @@
               {@html entry.content}
             </div>
           {/if}
-
-          {#if permalink}
-            <a class="open-original" href={permalink} target="_blank" rel="noopener">
-              Open original <Icon icon={ExternalLink} size="md" />
-            </a>
-          {/if}
         </article>
       {/key}
     </div>
@@ -411,9 +405,14 @@
 {/if}
 
 <style>
-  .reader-star.starred :global(button),
-  .reader-star :global(button:hover) {
+  .reader-star.starred :global(button) {
     color: var(--accent-amber);
+  }
+  /* iOS keeps :hover on a tapped button, which left an unstarred post amber. */
+  @media (hover: hover) {
+    .reader-star :global(button:hover) {
+      color: var(--accent-amber);
+    }
   }
 
   .reader {
@@ -424,7 +423,7 @@
   article {
     /* What the panel leaves a picture once its header, the page's margins and
        a line of caption are taken off, so a portrait one is seen whole. */
-    --reader-media-max: max(16rem, calc(100dvh - 12rem));
+    --reader-media-max: max(16rem, calc(100dvh - 12rem - var(--safe-top) - var(--safe-bottom)));
     max-width: 40rem;
     margin-inline: auto;
     padding-block: var(--space-3) var(--space-4);
@@ -595,23 +594,5 @@
     color: var(--text-reading);
     font-size: var(--text-base);
     line-height: var(--leading-relaxed);
-  }
-
-  .open-original {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--space-2);
-    margin-top: 1.2rem;
-    padding: var(--space-2) 0.8rem;
-    border-radius: var(--radius-card);
-    background: var(--surface-raised);
-    color: var(--text-primary);
-    font-size: var(--text-sm);
-    font-weight: var(--weight-medium);
-    text-decoration: none;
-  }
-
-  .open-original:hover {
-    background: var(--surface-badge);
   }
 </style>

@@ -307,7 +307,7 @@ it('displays decode failure advice while preserving the original link', async ()
   mount(entry({ media_url: 'https://example.com/clip.mp4', media_type: 'video/mp4' }));
   await fireEvent.error(document.querySelector('video')!);
   expect(screen.getByRole('alert')).toHaveTextContent('Open the original to try it there.');
-  expect(screen.getAllByRole('link', { name: 'Open original' }).length).toBeGreaterThan(0);
+  expect(screen.getByRole('link', { name: 'Open original' })).toBeTruthy();
 });
 
 it('does not suggest an original link when none exists', async () => {

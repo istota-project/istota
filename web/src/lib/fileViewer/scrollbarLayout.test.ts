@@ -24,10 +24,9 @@ describe('file viewer scrollbar layout', () => {
     expect(textarea).toContain('border-radius: 0;');
   });
 
-  it('keeps PDF padding inside the scroller and clears the page controls', () => {
+  it('keeps PDF padding inside the scroller', () => {
     const scroll = rule('./PdfPreview.svelte', '.pdf-scroll');
     expect(scroll).toContain('overflow: auto;');
     expect(scroll).toContain('padding: var(--space-2) var(--space-3);');
-    expect(scroll).toContain('padding-bottom: calc(var(--pdf-controls-height) + var(--space-4));');
   });
 });

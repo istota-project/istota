@@ -1,6 +1,6 @@
 <script lang="ts">
   import { Modal, Button, IconButton, Timestamp } from '@minot/ui';
-  import { Code, Download, ExternalLink, Eye } from '@lucide/svelte';
+  import { Code, Download, ExternalLink, Eye, ZoomIn, ZoomOut } from '@lucide/svelte';
   import MediaPreview from '$lib/components/viewer/MediaPreview.svelte';
   import TextPreview from '$lib/components/viewer/TextPreview.svelte';
   import { base } from '$app/paths';
@@ -18,6 +18,7 @@
   import { viewer, type FileSource } from './store.svelte';
   import PdfPreview from './PdfPreview.svelte';
   import { presentationFor } from './presentation';
+  import { KEY_ZOOM_STEP, MAX_SCALE, MIN_SCALE } from '$lib/imageZoom';
 
   let {
     path,
@@ -43,6 +44,23 @@
   );
   let rendersView = $derived(
     preview?.kind === 'text' && ['markdown', 'table', 'html'].includes(presentationFor(name).kind),
+  );
+  let pdf = $state<ReturnType<typeof PdfPreview>>();
+  let pageNumber = $state(1);
+  let pageCount = $state(0);
+  let zoom = $state(1);
+  // The same arrows a feed's posts have, for a document with pages to turn.
+  let pages = $derived(
+    pdf && pageCount > 1
+      ? {
+          previousLabel: 'Previous page',
+          nextLabel: 'Next page',
+          canPrevious: pageNumber > 1,
+          canNext: pageNumber < pageCount,
+          onPrevious: () => pdf?.goToPage(pageNumber - 1),
+          onNext: () => pdf?.goToPage(pageNumber + 1),
+        }
+      : undefined,
   );
   // The year only when it is not this one (at every width), so a phone keeps size and time on one line.
   function shortModified(iso: string): DateFormatOptions {
@@ -100,11 +118,14 @@
   title={name}
   bodyKey={path}
   bodyPadding="0"
+  navigation={pages}
   onOpenChange={(open) => {
     if (!open) onClose();
   }}
 >
   {#snippet metadata()}
+    {#if pages}<span aria-live="polite">Page {pageNumber} of {pageCount}</span>{/if}
+    {#if pages && preview}·{/if}
     {#if preview}
       {formatBytes(preview.size)} · <span class="metadata-verb">modified</span>{' '}<Timestamp
         value={preview.modified}
@@ -131,6 +152,24 @@
           pressed={source}
           onclick={() => (source = true)}
           icon={Code}
+          iconSize="lg"
+        />
+      </div>{/if}
+    {#if pdf && pageCount > 0}<div class="zoom-controls">
+        <IconButton
+          label="Zoom out"
+          title="Zoom out"
+          disabled={zoom <= MIN_SCALE}
+          onclick={() => pdf?.zoomFromCenter(1 / KEY_ZOOM_STEP)}
+          icon={ZoomOut}
+          iconSize="lg"
+        />
+        <IconButton
+          label="Zoom in"
+          title="Zoom in"
+          disabled={zoom >= MAX_SCALE}
+          onclick={() => pdf?.zoomFromCenter(KEY_ZOOM_STEP)}
+          icon={ZoomIn}
           iconSize="lg"
         />
       </div>{/if}
@@ -170,6 +209,10 @@
         <p role="alert">This file is no longer available.</p>
       {:else}
         <PdfPreview
+          bind:this={pdf}
+          bind:pageNumber
+          bind:pageCount
+          bind:zoom
           url={direct.url}
           onLoadError={(status) => {
             if (status === 404) missing = true;
@@ -187,7 +230,7 @@
       {#if preview.kind === 'binary'}
         <p>No preview for this file type.</p>
       {:else if preview.kind === 'pdf'}
-        <PdfPreview url={fileUrl(path)} />
+        <PdfPreview bind:this={pdf} bind:pageNumber bind:pageCount bind:zoom url={fileUrl(path)} />
       {:else if preview.kind === 'audio' || preview.kind === 'video'}
         <div class="file-media">
           <MediaPreview
@@ -225,8 +268,35 @@
     background: var(--accent);
     color: var(--surface-base);
   }
+  .zoom-controls {
+    display: flex;
+    gap: var(--space-2);
+  }
   @media (max-width: 640px) {
-    .metadata-verb {
+    /* In the viewer's bottom bar: no frame, so the bar keeps its height and
+       every icon is the same distance from the next. */
+    .view-toggle {
+      padding: 0;
+      border: 0;
+      gap: var(--space-2);
+    }
+    .view-toggle :global(.icon-btn),
+    .view-toggle :global(.icon-btn.active),
+    .view-toggle :global(.icon-btn.active:hover) {
+      border: var(--space-1) solid transparent;
+      border-radius: var(--radius-card);
+      background-clip: padding-box;
+    }
+    /* Selected as a chip is, by its ring: a solid fill outweighs the icons beside it. */
+    .view-toggle :global(.icon-btn.active),
+    .view-toggle :global(.icon-btn.active:hover) {
+      background-color: var(--selected-bg);
+      box-shadow: inset 0 0 0 1px var(--border-hover);
+      color: var(--text-primary);
+    }
+    /* A phone pinches instead. */
+    .metadata-verb,
+    .zoom-controls {
       display: none;
     }
   }
