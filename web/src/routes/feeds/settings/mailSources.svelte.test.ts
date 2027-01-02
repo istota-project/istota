@@ -501,13 +501,13 @@ describe('the addresses', () => {
       addressSource([address(2), { ...old, status: 'revoked' }]),
     );
     await mountPage();
-    expect(screen.queryByRole('button', { name: /^Turn off/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Actions for inbox1@bot.example.com' })).toBeNull();
     await choose('the address Letters', 'New address');
     const dialog = await screen.findByRole('dialog', { name: 'Your new address' });
     expect(within(dialog).getByDisplayValue('inbox2@bot.example.com')).toBeInTheDocument();
     expect(dialog).toHaveTextContent('then turn the old one off');
     await fireEvent.click(within(dialog).getByRole('button', { name: 'Done' }));
-    await press('Turn off inbox1@bot.example.com');
+    await choose('inbox1@bot.example.com', 'Turn off');
     const confirm = await screen.findByRole('dialog', { name: 'Turn off address' });
     expect(confirm).toHaveTextContent('inbox1@bot.example.com');
     expect(revokeFeedAddress).not.toHaveBeenCalled();

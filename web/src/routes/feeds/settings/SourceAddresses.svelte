@@ -1,8 +1,9 @@
 <script lang="ts">
   import { base } from '$app/paths';
   import type { FeedAddress, FeedSource } from '$lib/api';
+  import FirstLine from '$lib/components/workspace/FirstLine.svelte';
   import { heldText } from '$lib/feeds/mailSources';
-  import { Alert, Button, CopyButton, Disclosure, Timestamp } from '@minot/ui';
+  import { Alert, Button, CopyButton, Disclosure, KebabMenu, Timestamp } from '@minot/ui';
 
   /** The addresses of one source: those that take mail, then those turned off. */
   interface Props {
@@ -20,6 +21,11 @@
   const live = $derived(source.addresses.filter((a) => a.status !== 'revoked'));
   const off = $derived(source.addresses.filter((a) => a.status === 'revoked'));
 </script>
+
+<!-- A long address breaks after its @ before it breaks inside a word. -->
+{#snippet breakable(address: string)}
+  {@const at = address.indexOf('@') + 1}{address.slice(0, at)}<wbr />{address.slice(at)}
+{/snippet}
 
 {#snippet facts(address: FeedAddress)}
   <p class="caption">
@@ -39,7 +45,7 @@
       <li class="row">
         <div class="what">
           <div class="address">
-            <span class="mono">{address.address}</span>
+            <span class="mono">{@render breakable(address.address)}</span>
             <CopyButton
               text={address.address}
               label="Copy {address.address}"
@@ -49,12 +55,12 @@
           {@render facts(address)}
         </div>
         {#if live.length > 1}
-          <Button
-            variant="secondary"
-            size="sm"
-            ariaLabel="Turn off {address.address}"
-            onclick={() => onTurnOff(address)}>Turn off</Button
-          >
+          <FirstLine>
+            <KebabMenu
+              items={[{ label: 'Turn off', danger: true, onSelect: () => onTurnOff(address) }]}
+              ariaLabel="Actions for {address.address}"
+            />
+          </FirstLine>
         {/if}
       </li>
     {/each}
@@ -76,7 +82,7 @@
     <ul class="divided-list" aria-label="Turned off addresses of {source.label}">
       {#each off as address (address.id)}
         <li class="what">
-          <span class="address mono">{address.address}</span>
+          <span class="address mono"><span>{@render breakable(address.address)}</span></span>
           {@render facts(address)}
         </li>
       {/each}

@@ -465,7 +465,7 @@
         onTurnOff={(address) => turningOff.ask({ source, address })}
       />
     {/if}
-    <dl class="kv-stacked">
+    <dl class="kv-stacked facts">
       {#if source.account}
         <div>
           <dt>Account</dt>
@@ -710,6 +710,11 @@
   .split-text {
     min-width: 0;
     overflow-wrap: anywhere;
+  }
+
+  /* auto-fill, so the same fact stands in the same column in every source. */
+  .facts {
+    grid-template-columns: repeat(auto-fill, minmax(min(8rem, 100%), 1fr));
   }
 
   /* Two lines, then an ellipsis: a mail's own title can be a sentence. */
