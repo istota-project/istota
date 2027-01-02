@@ -1276,7 +1276,15 @@
     "from": "/development/internals/feeds",
     "to": "/development/internals/feeds",
     "anchors": {
-      "newsletters-from-gmail": "/development/internals/feeds#gmail-labels"
+      "newsletters-from-gmail": "/development/internals/feeds#mail-sources",
+      "gmail-labels": "/development/internals/feeds#mail-sources"
+    }
+  },
+  {
+    "from": "/explanation/feeds",
+    "to": "/explanation/feeds",
+    "anchors": {
+      "why-mail-comes-by-label": "/explanation/feeds#why-only-the-mail-you-choose-is-read"
     }
   }
 ]

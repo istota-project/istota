@@ -41,7 +41,7 @@ Setup and Admin > Configuration offer the mode and never turn it on by themselve
 | Mail to | What happens |
 |---|---|
 | The bot, or a user's address | It is handled [as in the ordinary mode](#which-user-a-mail-belongs-to) |
-| An alias in use | It is stored for the alias's owner, or only counted |
+| An alias in use | It is stored for the alias's owner, made into a post in their feeds, or only counted |
 | An alias that was turned off, or an address nobody has | Ignored. `istota doctor` counts it |
 | The [shared address](#the-shared-address) | It is kept for every user to read |
 | A name in `reserved_local_parts` | Ignored. The mail server should answer these itself |
@@ -61,6 +61,7 @@ An alias is a random address, made for one user and one service. It says neither
 | Stored | Sender, subject and text. Attachments are not kept with it. A long text keeps its start and its end |
 | Notice | The owner gets a [notification](../notifications.md) for each stored mail, unless the mail started a signup's follow-up task. It opens the mail in Settings > Email. The bell has the sender and the subject, and so does the iPhone app's alert with previews on. An alert sent anywhere else names only the alias |
 | "Not kept" | An alias made without notices counts its mail and stores none of it |
+| Made for feeds | Mail becomes [posts in the owner's feeds](../modules/feeds.md#addresses). Only a request to confirm a subscription, sign-in mail and receipts are stored here. Made and removed in the feed settings |
 | Text removed after | `signup_body_retention_days` (14). Sender, subject and date stay |
 | Kept for each alias | The newest `max_filed_per_alias` (200) |
 | Stored in an hour | `max_filed_per_alias_per_hour` (30). More is counted and thrown away |
@@ -480,7 +481,8 @@ The account may lose all its people: the user is disabled or removed, the last m
 
 - Outgoing mail follows [the same rules](#which-outgoing-mail-waits) as the bot's own.
 - Replies go to the user's mailbox. They make no room and start no task.
-- Only the user's own turns and jobs reach an account. Mail from somebody else does not, except the message a [watching job](#watching-an-account) answers.
+- A folder of an IMAP account can be [read as feeds](../modules/feeds.md#mail-account-folders). Every task that can read the feeds can then read that mail.
+- Otherwise only the user's own turns and jobs reach an account. Mail from somebody else does not, except the message a [watching job](#watching-an-account) answers.
 - `istota snapshot` leaves accounts out. A restored database has them.
 - On an install with several users and no sandbox, the web app takes no passwords.
 
@@ -509,7 +511,7 @@ The headers of a mail that belongs to nobody can name the address it was deliver
 
 ## Mail the bot does not read
 
-Istota's own [sign-in codes, invitations and reset links](../web-interface.md#signing-in) are for the user alone. The email skill, `email watch` and the briefing sources `email` and `my_email` leave them out, in the bot's mailbox, in connected IMAP accounts and in Gmail. So do the [Gmail labels in the feed reader](../modules/feeds.md#gmail-labels).
+Istota's own [sign-in codes, invitations and reset links](../web-interface.md#signing-in) are for the user alone. The email skill, `email watch` and the briefing sources `email` and `my_email` leave them out, in the bot's mailbox, in connected IMAP accounts and in Gmail. So does [mail that is read as feeds](../modules/feeds.md#mail).
 
 | | |
 |---|---|

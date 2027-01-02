@@ -104,13 +104,13 @@ From weakest to strictest. A user may be stricter than the floor and never weake
 
 ### `[email.alias]`
 
-Read when `catchall_domain` is true. An alias is a random address at the bot's domain, made for one user and one service. The operator makes, lists, reads and turns off everybody's with `istota alias`. Users do so for themselves in Settings > Email, and so do their tasks, with [`alias_mints_per_task`](security.md#stored-credentials) as the limit on new ones.
+Read when `catchall_domain` is true. An alias is a random address at the bot's domain, made for one user and one service. The operator makes, lists, reads and turns off everybody's with `istota alias`. Users do so for themselves in Settings > Email, or in the feed settings for [an address whose mail becomes posts](../modules/feeds.md#addresses), and so do their tasks, with [`alias_mints_per_task`](security.md#stored-credentials) as the limit on new ones.
 
 | Setting | Default | Description |
 |---|---|---|
 | `recipient_headers` | `["X-Original-To", "X-Gm-Original-To", "Envelope-To", "Delivered-To"]` | Headers in which the mail server may name the address a message was delivered to. An empty list is read as the default |
 | `local_part_length` | `12` | Characters before the `@`, 8 to 64. An alias is safe only because nobody can guess it, so another value is read as 12 |
-| `max_aliases_per_user` | `0` | Aliases one user may have, those of saved signups included. Revoked ones are not counted. `0` is unlimited |
+| `max_aliases_per_user` | `0` | Aliases one user may have, those of saved signups and of feeds included. Revoked ones are not counted. `0` is unlimited |
 | `max_filed_per_alias` | `200` | Messages kept for each alias. Over it, the oldest is deleted when a new one arrives |
 | `max_filed_per_alias_per_hour` | `30` | Messages filed for each alias in an hour. Over it, mail is counted and not filed. A value above `max_filed_per_alias` has the effect of that one |
 | `max_body_chars` | `65536` | Longest body that is kept. A longer one keeps its start and its end |

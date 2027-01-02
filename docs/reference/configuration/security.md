@@ -39,7 +39,7 @@ The `[security]` tables: the task sandbox, the proxies around it, credentials an
 |---|---|---|
 | `vault_fetch_limit_per_task` | `10` | How many different stored credentials one attempt of a task may read. Reading one again on the same channel is free, and a whole entry counts once. A name that does not exist or is refused counts each time. Listing names is free. `0` is unlimited |
 | `vault_writes_per_task` | `3` | Requests one attempt may make to create a credential (`istota-credential new`), refusals included. `0` lets tasks create none; it never means unlimited |
-| `alias_mints_per_task` | `3` | Requests one attempt may make for an [alias address](messaging.md#emailalias), refusals included. `0` lets tasks make none. It needs the skill proxy: without it, tasks make none |
+| `alias_mints_per_task` | `3` | Requests one attempt may make for an [alias address](messaging.md#emailalias) or an [address for feeds](../modules/feeds.md#addresses), refusals included. `0` lets tasks make none. It needs the skill proxy: without it, tasks make none |
 | `allow_unsandboxed_multi_user_vaults` | `false` | Use stored credentials with several users and no working sandbox. Every task then runs as one system user, and a task of one user can read the credentials of another. It takes a restart |
 | `credential_history_days` | `180` | Days an old version of a credential is kept, up to ten per field. A value under 1 is ignored with a warning, and the default applies |
 | `credential_audit_days` | `365` | Days the record of credential use is kept. A value under 1 is ignored in the same way |
