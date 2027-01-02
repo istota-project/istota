@@ -108,7 +108,7 @@ const person: User = {
 // Both fields have a hint, whose "?" is part of the label.
 const ANSWER = 'First mail from someone new';
 const SENDING = 'Sending mail';
-const PROFILE = 'Your profile when answering others';
+const PROFILE = 'What Istota remembers about you';
 
 async function mount() {
   render(Harness, { component: EmailPage, layout: SettingsLayout, user: person });
@@ -138,20 +138,20 @@ describe('the Mail from other people card', () => {
   it('names what each default resolves to', async () => {
     await mount();
     expect(trigger(ANSWER)).toHaveTextContent('Default (Ask before reading it)');
-    expect(trigger(PROFILE)).toHaveTextContent('Default (Include my profile)');
+    expect(trigger(PROFILE)).toHaveTextContent('Default (Use it to answer others)');
   });
 
   it('follows an install that answers strangers by default', async () => {
     current.profile = profile({ answer_unknown_senders_default: true });
     await mount();
     expect(trigger(ANSWER)).toHaveTextContent('Default (Read it and write a reply)');
-    expect(trigger(PROFILE)).toHaveTextContent('Default (Leave my profile out)');
+    expect(trigger(PROFILE)).toHaveTextContent("Default (Don't use it to answer others)");
   });
 
   it('moves the profile default with the answering choice, and saves only that field', async () => {
     await mount();
     await pick(ANSWER, 'Read it and write a reply');
-    expect(trigger(PROFILE)).toHaveTextContent('Default (Leave my profile out)');
+    expect(trigger(PROFILE)).toHaveTextContent("Default (Don't use it to answer others)");
     await fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
     await waitFor(() =>
       expect(api.updateProfile).toHaveBeenCalledExactlyOnceWith({
@@ -163,7 +163,7 @@ describe('the Mail from other people card', () => {
   it('saves an explicit profile choice, and the default as an empty value', async () => {
     current.profile = profile({ answer_unknown_senders: 'on', correspondent_user_md: '' });
     await mount();
-    await pick(PROFILE, 'Include my profile');
+    await pick(PROFILE, 'Use it to answer others');
     await pick(ANSWER, 'Default (Ask before reading it)');
     await fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
     await waitFor(() =>

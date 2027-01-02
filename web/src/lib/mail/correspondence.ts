@@ -17,8 +17,8 @@ export const ANSWER_UNKNOWN_LABELS = {
 } as const;
 
 export const CORRESPONDENT_USER_MD_LABELS = {
-  on: 'Include my profile',
-  off: 'Leave my profile out',
+  on: 'Use it to answer others',
+  off: "Don't use it to answer others",
 } as const;
 
 function chosen(value: string | undefined): 'on' | 'off' | '' {

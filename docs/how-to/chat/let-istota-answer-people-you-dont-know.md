@@ -22,7 +22,7 @@ Ask your operator whether [the sender check](../connect/set-up-the-bot-mailbox.m
 
 1. Open Settings > Email, and find the card When Istota asks you.
 2. Under "First mail from someone new", choose "Read it and write a reply".
-3. On the card below, under "Your profile when answering others", decide whether the bot has your profile, `USER.md`, and your additions to skills when it answers mail that other people wrote. **What is in there, a sender can ask for.** "Default" leaves it out as long as you answer strangers. The setting applies to people you know as well.
+3. On the card below, under "What Istota remembers about you", decide whether the bot uses your `USER.md` and your additions to skills when it answers mail that other people wrote. **What is in there, a sender can ask for.** "Default" leaves it out as long as you answer strangers. The setting applies to people you know as well.
 4. Save.
 
 ## Decide whether answers go out by themselves

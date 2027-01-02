@@ -635,18 +635,18 @@
               />
             </Field>
             <Field
-              label="Their profile when answering others"
+              label="What Istota remembers about them"
               badge={badge('correspondent_user_md')}
               hint={hint(
                 'correspondent_user_md',
-                'Whether USER.md and skill notes load when Istota answers mail someone else wrote, in their mailbox or in a scheduled job.',
+                'Their USER.md and additions to skills, for mail that other people wrote, in scheduled jobs too. A sender can ask for what is in them.',
               )}
               error={errors.correspondent_user_md}
             >
               <Select
                 value={choiceValue(form.correspondent_user_md)}
                 options={profileOnTurnOptions}
-                ariaLabel="Their profile when answering others"
+                ariaLabel="What Istota remembers about them"
                 fullWidth
                 disabled={locked('correspondent_user_md')}
                 onValueChange={(v) => {

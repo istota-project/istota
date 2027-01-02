@@ -247,9 +247,10 @@
       </Field>
       {#if reading}
         <Field
-          label="Your profile when answering others"
+          label="What Istota remembers about you"
           badge={managedBadge(profile, 'correspondent_user_md')}
-          hint="Whether Istota reads your USER.md and skill notes to answer someone else, here and in scheduled jobs. What is in them, a sender can ask for. Threads Istota started by answering someone new leave them out unless you choose Include."
+          description="If used, a sender can ask for anything in it."
+          hint="Your USER.md and your additions to skills, for mail that other people wrote, in scheduled jobs too. Threads Istota started by answering someone new leave them out unless you choose to use them."
         >
           <Select
             value={choiceValue(profile.correspondent_user_md)}
