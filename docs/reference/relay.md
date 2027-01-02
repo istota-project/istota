@@ -41,7 +41,7 @@ Chosen when the question is asked. The first that applies:
 
 1. The recipient's setting, in Settings → Delivery, "Questions from other users". If what they chose does not work any more, their default room.
 2. What the asker named (`--via`). If the recipient has none, the ask is refused.
-3. The recipient's default room, which has to be a room that only they are in. None is made for it.
+3. The recipient's [default room](delivery-routing.md#the-default-room), which has to be a room that only they are in. None is made for it.
 
 If the destination changes before the question is sent, the question fails. It is not sent elsewhere.
 
@@ -101,7 +101,7 @@ The asker and the recipient can both cancel an open question. When a question of
 | `recipient_unavailable` | The recipient takes no questions from this user |
 | `recipient_not_on_whatsapp`, `recipient_not_on_sms` | Not set up for the recipient |
 | `whatsapp_unavailable`, `sms_unavailable` | Not set up on this install |
-| `recipient_has_no_private_room` | No default room that only the recipient is in |
+| `recipient_has_no_private_room` | No default room that only the recipient is in. Rooms they archived do not count |
 | `relay_already_open` | There is an open question to this user |
 | `relay_limit` | Too many open questions, of the asker or for the recipient |
 | `confirmation_pending` | Another question of the task waits for approval |

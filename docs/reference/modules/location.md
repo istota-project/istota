@@ -147,7 +147,7 @@ Not by email or SMS. A guest, a scheduled job and a task that another task start
 | Never shared | History, names of places, visits, wifi, battery, imported tracks |
 | "Declared observation" | The position was reported by the wifi zone and not measured |
 
-A time share ends at its time, on "Stop sharing my location" or "Stop sharing everywhere", when the readers of the room change, when its connection to Talk or WhatsApp changes, when it is archived, and when the bot is switched off there. Each needs a new approval. A new one for the same room replaces the old. With your Location module off, nobody gets an answer, and the share goes on when it is on again before its end. Stopping works then too.
+A time share ends at its time, on "Stop sharing my location" or "Stop sharing everywhere", when the readers of the room change, when its connection to Talk or WhatsApp changes, when the bot leaves it, and when the bot is switched off there. Each needs a new approval. Archiving the room in web chat does not end a share. A new one for the same room replaces the old. With your Location module off, nobody gets an answer, and the share goes on when it is on again before its end. Stopping works then too.
 
 | Stopping | |
 |---|---|

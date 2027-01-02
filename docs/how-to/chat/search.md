@@ -22,7 +22,7 @@ Every word has to occur. If nothing has all of them, a source shows what has som
 
 - Try the whole word. In most places the beginning of a word is enough, but not its middle.
 - Search does not look through the files of your workspace or their names. Ask the bot, or use the filter in [Files](../records/work-with-files.md).
-- Rooms that you hid or left are not searched, nor are [incognito rooms](start-an-incognito-room.md) and email threads that are not in your list of rooms.
+- Rooms that you left are not searched, nor are [incognito rooms](start-an-incognito-room.md) and email threads that are not in your list of rooms.
 - "Couldn't search" beside a source means that it did not answer in time. Change a letter to try again.
 
 The queries whose results you opened are kept in this browser, the latest eight.

@@ -58,7 +58,7 @@ A file from your own folder in the bot's workspace is read from there. Any other
 
 ## Rooms in web chat
 
-A conversation with the bot is also a room in web chat, for each user who is in it. Messages written on either side show on both. In web chat it can be hidden and not deleted.
+A conversation with the bot is also a room in web chat, for each user who is in it. Messages written on either side show on both. In web chat it can be [archived](../web-chat.md#archived-rooms) and not deleted.
 
 ## How messages reach Istota
 

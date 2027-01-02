@@ -44,6 +44,7 @@ When a program in a chat cannot reach a site, you can ask for it there, and an a
 - **See where tasks send something.** Admin > Network access lists the sites, mail addresses and people that tasks sent to, without the contents. Admins are notified of an odd one, and a model can look for patterns, which is off by default. See docs/how-to/operate/review-task-traffic.md. ([bd401e6fa](https://github.com/istota-project/istota/commit/bd401e6fa), [3cfd5dae1](https://github.com/istota-project/istota/commit/3cfd5dae1), [8d3c08810](https://github.com/istota-project/istota/commit/8d3c08810))
 - **Ask before a web address gives something away.** With `url_checks = "hold"` in `[security.outbound]`, an address that seems to carry your data stays closed until you allow it. It is off by default. See docs/how-to/operate/review-task-traffic.md. ([a84c944c2](https://github.com/istota-project/istota/commit/a84c944c2))
 - **A page for each task.** From Admin > Logs, admins can read who a task ran for, what started it, its steps and its answer. A task in a group's room is shown only to the group's members. ([52949c2ae](https://github.com/istota-project/istota/commit/52949c2ae))
+- **Archive a chat room.** Every room's menu has Archive, which puts the room away for you alone. It no longer counts as unread or alerts you, search still finds it, and it stays under Archived until you unarchive it. See docs/reference/web-chat.md.
 - **Smaller additions.** "Dismiss all" under the bell clears what needs nothing from you, Settings > Email has a choice of model for your mail, the dashboard cards show unread counts, and Admin > Users marks accounts that answer to somebody else. ([ea0365323](https://github.com/istota-project/istota/commit/ea0365323), [d5f476a43](https://github.com/istota-project/istota/commit/d5f476a43), [a8f83dcde](https://github.com/istota-project/istota/commit/a8f83dcde), [2f66e5767](https://github.com/istota-project/istota/commit/2f66e5767))
 
 ### Changed
@@ -66,6 +67,7 @@ When a program in a chat cannot reach a site, you can ask for it there, and an a
 ### Removed
 
 - The Git token questions in setup, which now says where each user connects an account. `gitlab_reviewer_id` is no longer read. ([e32d8787c](https://github.com/istota-project/istota/commit/e32d8787c))
+- "Hide room" in a room's settings, in favour of Archive. Rooms you hid earlier are now under Archived, and no longer come back when you write in them or when an alert goes to your default room.
 
 ### Fixed
 

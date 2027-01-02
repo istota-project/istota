@@ -181,9 +181,9 @@ In web chat a member is not removed while a task of theirs runs in the room or w
 | Members of a web room | The creator. Anyone else can only take themselves out |
 | Members of a Talk or WhatsApp group | The people who manage it there. Web chat adds nobody to either |
 | `CHANNEL.md`, which web chat calls Room notes | Every member |
-| Colour, notifications, hiding a Talk room | Each for themselves. Whoever hides a room is still a member and still listed |
+| Colour, notifications, [archiving the room](web-chat.md#archived-rooms) | Each for themselves. Whoever archives a room is still a member and still listed |
 | Deleting a message in web chat | Its author |
-| Deleting a web room | The creator. It deletes the transcript, `CHANNEL.md`, everyone's My notes and the room's part of the search index, not backups. It is refused while a member's task runs there or waits for an answer. A Talk room can only be hidden, and so can a WhatsApp group's that a group runs |
+| Deleting a web room | The creator. It deletes the transcript, `CHANNEL.md`, everyone's My notes and the room's part of the search index, not backups. It is refused while a member's task runs there or waits for an answer. A Talk room cannot be deleted in web chat, and neither can a WhatsApp group's that a group runs |
 | Stopping, steering, retrying or answering a task | Whoever it belongs to. For admins see [Commands](commands.md#shared-rooms) |
 
 In a [group's room](groups.md#group-rooms) in web chat the owners of the group take the host's place in this list, and nobody changes the members or deletes the room. In a room [run by a group](groups.md#rooms-on-talk-and-whatsapp) on Talk or WhatsApp, the owners who are in it do, whether or not one of them is the host. While none is there, it is the host.
@@ -257,7 +257,7 @@ In a WhatsApp group, after the room is deleted, nothing is recorded or answered 
 
 All of this is dropped when the bot is on again and the thread or group has its new room, or when the host's account is removed.
 
-On the other surfaces nothing has to be kept: a Talk room is hidden in web chat and not deleted, and a private chat or a web room has nobody outside it who could write next.
+On the other surfaces nothing has to be kept: a Talk room is never deleted in web chat, and a private chat or a web room has nobody outside it who could write next.
 
 The bot's own notices about being switched off and on are in the transcript.
 

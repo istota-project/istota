@@ -76,7 +76,7 @@ The room of an email thread or a WhatsApp group can be deleted in the same way. 
 
 The room's text leaves the search index with it. The transcripts of tasks, backups and what the bot noted in a member's own memory can still hold text from the room afterwards. See [Web chat](../../reference/web-chat.md#what-deleting-removes).
 
-Only the creator can delete a room. Anyone else is offered Leave room there, which takes only them out of it. A room that is open in Talk has Hide room instead, and so has a WhatsApp group's room that a group runs. That takes it off your own list, and it comes back when you write in it.
+Only the creator can delete a room. Anyone else is offered Leave room there, which takes only them out of it. A room that is open in Talk cannot be deleted here, and neither can a WhatsApp group's room that a group runs. To take any room off your own list and leave it as it is for the others, [archive it](../../reference/web-chat.md#archived-rooms).
 
 ## Check that it worked
 
