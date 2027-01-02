@@ -77,7 +77,7 @@ class KeeperRefused(ValueError):
 @dataclass(frozen=True)
 class Keeping:
     account_id: str
-    kind: Literal["user", "group"]
+    holder_kind: Literal["user", "group"]
     holder_id: str
     members: tuple[str, ...]  # enabled users who receive and may answer; may be empty
     room_token: str | None  # the group's room for notes, while it is usable
@@ -187,7 +187,7 @@ def keeping_for(conn: sqlite3.Connection, config: Config | None, account_id: str
         kind == "group" and room and _is_groups_own_room(conn, holder_id, room)
         and not is_vetoed(conn, room)
     )
-    return Keeping(account_id=account_id, kind=kind, holder_id=holder_id,
+    return Keeping(account_id=account_id, holder_kind=kind, holder_id=holder_id,
                    members=members, room_token=room if usable else None)
 
 
@@ -307,7 +307,7 @@ def record_answer(
 
 def why_nobody(conn: sqlite3.Connection, config: Config | None, keeping: Keeping) -> str:
     """Who ``keeping``, which has no members, names, and why nobody is there."""
-    kind, holder_id = keeping.kind, keeping.holder_id
+    kind, holder_id = keeping.holder_kind, keeping.holder_id
     named = f"{kind} {holder_id}"
     if kind == "group":
         group = db.get_group(conn, holder_id, include_archived=True)
@@ -334,7 +334,7 @@ def delegations(conn: sqlite3.Connection, config: Config) -> dict[str, dict]:
         keeping = keeping_for(conn, config, account)
         if keeping is None:
             continue
-        if keeping.kind == "user":
+        if keeping.holder_kind == "user":
             label = account_label(config, keeping.holder_id)
         else:
             group = db.get_group(conn, keeping.holder_id, include_archived=True)

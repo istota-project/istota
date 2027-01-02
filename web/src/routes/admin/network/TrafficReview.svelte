@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { Traffic, TrafficReview } from '$lib/api';
   import { counted, pathLabel, reviewDays, size } from '$lib/admin/traffic';
+  import { formatNumber } from '$lib/usageFormat';
   import {
     Alert,
     Badge,
@@ -85,20 +86,18 @@
     <p class="line muted">{reviewDays(review)}</p>
     {#if figures.days}
       <div class="card-grid tiles">
-        <StatTile label="Tasks" value={figures.tasks.toLocaleString()} />
-        <StatTile label="Contacts" value={figures.contacts.toLocaleString()} />
-        <StatTile label="Destinations" value={figures.destinations.toLocaleString()} />
+        <StatTile label="Tasks" value={formatNumber(figures.tasks)} />
+        <StatTile label="Contacts" value={formatNumber(figures.contacts)} />
+        <StatTile label="Destinations" value={formatNumber(figures.destinations)} />
         <StatTile label="Sent" value={size(figures.bytes_sent)} />
-        <StatTile label="Blocked" value={figures.refusals.toLocaleString()} />
-        <StatTile label="New findings" value={figures.findings.toLocaleString()} />
+        <StatTile label="Blocked" value={formatNumber(figures.refusals)} />
+        <StatTile label="New findings" value={formatNumber(figures.findings)} />
       </div>
     {/if}
     {#if figures.lines.shown < figures.lines.total}
       <p class="caption">
-        The model read {figures.lines.shown.toLocaleString()} of {counted(
-          figures.lines.total,
-          'line',
-        )} of the record.
+        The model read {formatNumber(figures.lines.shown)} of {counted(figures.lines.total, 'line')} of
+        the record.
       </p>
     {/if}
     {#if state === 'running'}

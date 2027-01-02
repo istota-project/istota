@@ -15,6 +15,7 @@ import pytest
 from istota import db
 from istota.rooms import policy as room_policy
 from istota.rooms import scopes as room_scopes
+from tests.support.old_schema import drop_columns_from
 
 
 @pytest.fixture
@@ -133,13 +134,7 @@ class TestTheMigration:
         old = tmp_path / "old.db"
         db.init_db(old)
         raw = sqlite3.connect(old)
-        raw.execute("DROP INDEX idx_rooms_group_source")
-        # Added after this column, so an older database has none of them.
-        raw.execute("ALTER TABLE rooms DROP COLUMN run_offered_by")
-        raw.execute("ALTER TABLE rooms DROP COLUMN run_by_group")
-        raw.execute("ALTER TABLE rooms DROP COLUMN answered_unknown")
-        raw.execute("ALTER TABLE rooms DROP COLUMN incognito")
-        raw.execute("ALTER TABLE rooms DROP COLUMN membership_source")
+        drop_columns_from(raw, "rooms", "membership_source")
         raw.execute("DROP TABLE group_room_requests")
         raw.execute("DELETE FROM _migration_state WHERE name = 'group_owned_rooms_v1'")
         raw.execute("INSERT INTO groups (group_id, created_by) VALUES ('fam', 'operator')")
