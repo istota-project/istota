@@ -4662,7 +4662,12 @@ export interface ChatRoom {
   id: number;
   token: string;
   name: string;
+  /** The viewer put this room away. It stays in the list with the flag
+   * (`isListedRoom`), and no other member is affected. */
   archived: boolean;
+  /** When the viewer archived it, ISO-UTC; null for a room that is not
+   * archived, absent on older backends. */
+  archived_at?: string | null;
   created_at: string;
   updated_at: string;
   /** Set at creation and never changed: no memory in, nothing into long-term
@@ -5083,6 +5088,10 @@ export interface ReceivedMail {
 
 /** Cross-room aggregate views (sidebar All / Unread / Starred). */
 export type ChatView = 'all' | 'unread' | 'starred';
+
+/** What the chat pane can show instead of a room. `archived` lists rooms rather
+ * than messages, so it is not a view `GET /chat/messages` answers. */
+export type ChatPane = ChatView | 'archived';
 
 export interface ChatHistory {
   messages: ChatHistoryMessage[];

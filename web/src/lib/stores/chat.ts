@@ -53,10 +53,10 @@ import {
   claimRoomHost,
   type ChatAttachment,
   type ChatConfig,
+  type ChatPane,
   type ChatRoom,
   type RoomPatch,
   type ChatHistory,
-  type ChatView,
   type ApprovalOutcome,
   type ChatTaskAnswer,
   type ExternalTurnDisplay,
@@ -104,7 +104,12 @@ import {
   storeCollected,
 } from '$lib/offline/transcripts';
 import { normalizeExternalTurnDisplay } from '$lib/stores/externalTurns';
-import { isHiddenRoom, sortRoomsByActivity, touchRoomActivity } from '$lib/stores/roomOrder';
+import {
+  firstListedRoom,
+  isListedRoom,
+  sortRoomsByActivity,
+  touchRoomActivity,
+} from '$lib/stores/roomOrder';
 import {
   applyNotificationCounts,
   invalidateNotificationCounts,
@@ -284,9 +289,9 @@ const TRANSIENT_4XX = new Set([408, 425, 429]);
 // carries milliseconds and never matches.
 const SERVER_STAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/;
 
-// The cross-room aggregate views, in sidebar order. Also the validator for the
-// persisted selection — anything else falls back to room mode.
-const AGGREGATE_VIEWS: ChatView[] = ['all', 'unread', 'starred'];
+// What the persisted selection may name besides a room, in sidebar order.
+// Anything else falls back to room mode.
+const PANES: ChatPane[] = ['all', 'unread', 'starred', 'archived'];
 
 const STREAM_KINDS = [
   'task_started',
@@ -352,7 +357,7 @@ export interface ChatOpening {
   userId?: string | null;
   /** The room the URL names, by token, or else the view it names. */
   room?: string | null;
-  view?: ChatView | null;
+  view?: ChatPane | null;
   /** Ask the server again who is signed in, for a read it refused. The page
    * that owns the session sends a signed-out user to sign in; true is a
    * session that is still good. */
@@ -370,10 +375,11 @@ export interface ChatSession {
   // when an empty `messages` says nothing about the room.
   loaded: Writable<boolean>;
   // Cross-room aggregate views: 'room' renders the active room's live
-  // transcript; the other three render a read-only stream across all member
-  // rooms (no composer, no live streaming — reload on entry).
-  view: Writable<'room' | ChatView>;
-  selectView: (v: ChatView) => Promise<void>;
+  // transcript; All, Unread and Starred render a read-only stream across all
+  // member rooms (no composer, no live streaming — reload on entry), and
+  // 'archived' lists rooms, so it has no messages at all.
+  view: Writable<'room' | ChatPane>;
+  selectView: (v: ChatPane) => Promise<void>;
   // Star / unstar the durable message behind a transcript row (optimistic,
   // reverted on failure). No-op for rows without a msgId.
   toggleStar: (cid: number) => Promise<void>;
@@ -445,7 +451,9 @@ export interface ChatSession {
   claimHost: (id: number) => Promise<void>;
   /** Re-read the room list: membership changed what a room's policy says. */
   refreshRooms: () => Promise<void>;
-  archiveRoom: (id: number) => Promise<void>;
+  // Archive or unarchive a room for this user. False when the server refused,
+  // which has been said and left the list as it was.
+  setRoomArchived: (id: number, archived: boolean) => Promise<boolean>;
   deleteRoom: (id: number) => Promise<void>;
   // The last send the backend acked: a monotonic counter plus the room it
   // belongs to. The composer holds the submitted text as a draft until this
@@ -550,7 +558,7 @@ function createSession(): ChatSession {
   // reading surfaces — no composer, no SSE; re-entering refreshes. The
   // selection is one thing at a time: entering a view deselects the room and
   // vice versa, and `init` restores whichever was last chosen.
-  const view = writable<'room' | ChatView>('room');
+  const view = writable<'room' | ChatPane>('room');
   // Older-history paging (ISSUE-131). `oldestCursor` is the keyset to fetch the
   // next older page (raw stored created_at + id), `hasMore` whether one exists,
   // `loadingOlder` a re-entrancy guard the scroll handler reads. Reset per room.
@@ -1185,8 +1193,11 @@ function createSession(): ChatSession {
    * Called from `init()` after the room list lands, because the token is what
    * the queue is keyed by and a key naming a room this user no longer has is
    * left alone rather than restored — there is nothing to render it in. Left
-   * *alone* rather than dropped: a room that is merely archived, or a room
-   * list that came back short, must not cost the text. The TTL collects it.
+   * *alone* rather than dropped: a room list that came back short must not
+   * cost the text. The TTL collects it.
+   *
+   * An archived room's is left alone too, since the server refuses a send into
+   * it. `bringBackQueue` runs this again when the room is unarchived.
    *
    * A room that already has entries in memory keeps them. `init()` runs again
    * on every remount of the page while the session outlives it, and storage is
@@ -1209,7 +1220,11 @@ function createSession(): ChatSession {
     // holds both their queues under the one storage key, and one person's
     // committed message must never be restored into the other's transcript.
     const prefix = `${storageUserId}${QUEUE_KEY_INFIX}`;
-    const known = new Set(get(rooms).map((r) => r.token));
+    const known = new Set(
+      get(rooms)
+        .filter((r) => !r.archived)
+        .map((r) => r.token),
+    );
     for (const [storedKey, entries] of Object.entries(readAllQueues())) {
       if (!storedKey.startsWith(prefix)) continue;
       const token = storedKey.slice(prefix.length);
@@ -1947,6 +1962,19 @@ function createSession(): ChatSession {
     pendingSend = null;
   }
 
+  /** The open room left the list: open the first one still in it, or none. */
+  async function showFirstRoom() {
+    const next = firstListedRoom(get(rooms));
+    if (next) {
+      await selectRoom(next.id);
+      return;
+    }
+    stopActive(); // an archived room's turn can still be running
+    showNoRoom();
+    // An archived room is still in the list, so a reload would open it again.
+    saveSetting('chat.activeRoomId', null);
+  }
+
   /** The last room is gone: nothing is selected and nothing will load. */
   function showNoRoom() {
     activeRoomId.set(null);
@@ -2119,8 +2147,8 @@ function createSession(): ChatSession {
    *
    * A room deleted while chat was closed here sends this browser no `remove`
    * frame, so its last messages stayed until they aged out (ISSUE-1376). The
-   * list holds every room the user can open, unlisted email threads included;
-   * an archived or hidden one gave up its transcript in `forgetRoom` already.
+   * list holds every room the user can open, unlisted email threads and
+   * archived rooms included.
    * Only the cache goes: queued and draft text stays, as it does there. The
    * server never answers with no rooms at all, so an empty list is not believed.
    * A room added since the list was fetched is kept too.
@@ -2130,7 +2158,23 @@ function createSession(): ChatSession {
     keepOnly(cacheUserId(), [...new Set([...list, ...get(rooms)].map((r) => r.token))]);
   }
 
+  // How many archive changes the server has answered. A room list asked for
+  // before one of them may be older than it.
+  let archiveAnswers = 0;
+
+  /** A room was unarchived, here or on another device: what was waiting to be
+   * sent into it is back, held or not by the rules of a reload. */
+  function bringBackQueue(id: number) {
+    restoreQueues();
+    const token = roomTokenOf(id);
+    if (!token || get(activeRoomId) !== id) return;
+    appendQueuedRows(token);
+    // Not into a transcript that is being rebuilt; see `onBackOnline`.
+    if (get(loaded) && !recovering) void drainSendQueue(id);
+  }
+
   async function refreshRooms(timeoutMs = RECOVERY_FETCH_TIMEOUT_MS) {
+    const answersBefore = archiveAnswers;
     let list: ChatRoom[];
     try {
       ({ rooms: list } = await getChatRooms(timeoutMs));
@@ -2141,15 +2185,21 @@ function createSession(): ChatSession {
     const byId = new Map(list.map((r) => [r.id, r]));
     const active = get(activeRoomId);
     const unreadFor = (r: ChatRoom) => (r.id === active ? 0 : (r.unread_count ?? 0));
+    const knowsArchive = answersBefore === archiveAnswers;
+    const unarchived: number[] = [];
     rooms.update((cur) => {
       const seen = new Set<number>();
       const merged = cur.map((r) => {
         const fresh = byId.get(r.id);
         seen.add(r.id);
         if (!fresh) return r; // transiently absent — keep as-is
+        const archived = knowsArchive ? (fresh.archived ?? false) : r.archived;
+        if (r.archived && !archived) unarchived.push(r.id);
         return {
           ...r,
           name: fresh.name,
+          archived,
+          archived_at: knowsArchive ? (fresh.archived_at ?? null) : r.archived_at,
           origin: fresh.origin,
           talk_token: fresh.talk_token,
           // model/effort/brain ride along so the header's model badge and the
@@ -2181,8 +2231,8 @@ function createSession(): ChatSession {
           managed_by: fresh.managed_by ?? null,
           run_by: fresh.run_by ?? null,
           removal: fresh.removal ?? null,
-          unread_count: unreadFor(fresh),
-          starred_count: fresh.starred_count ?? 0,
+          unread_count: archived ? 0 : unreadFor(fresh),
+          starred_count: archived ? 0 : (fresh.starred_count ?? 0),
           // Whichever stamp is newer. This response was built before it was
           // awaited, so a frame that landed in between is ahead of it — taking
           // the server's value unconditionally would drop a room the user is
@@ -2199,6 +2249,7 @@ function createSession(): ChatSession {
       }
       return sortRoomsByActivity(merged);
     });
+    unarchived.forEach(bringBackQueue);
     // Write the merged list through, not just `init()`'s first read. A room
     // created or renamed since then would otherwise be missing from the cached
     // sidebar — and a room missing from it has no cached token, which is what
@@ -2721,14 +2772,14 @@ function createSession(): ChatSession {
   // the same "not your own turn" rule as the badge math.
   function feedAggregateView(row: ChatRoomEvent) {
     const v = get(view);
-    if (v === 'room' || v === 'starred') return;
+    if (v === 'room' || v === 'starred' || v === 'archived') return;
     if (v === 'unread' && row.role === 'user') return;
     // The panes cover the main room list, as the server's page does. A room
     // not in the list yet (a new thread's first mail streams before the
     // listing mints its handle) is not in the main list either; the next
     // page load brings the row back if it belongs.
     const source = get(rooms).find((r) => r.token === row.room_token);
-    if (!source || isHiddenRoom(source)) return;
+    if (!source || !isListedRoom(source)) return;
     if (typeof row.msg_id === 'number' && get(messages).some((m) => m.msgId === row.msg_id)) return;
     // The All view carries no queued rows (`carryClientOnlyRows` drops them in
     // the `token === null` branch) but it does carry stranded failed ones, and
@@ -2780,7 +2831,7 @@ function createSession(): ChatSession {
       return;
     }
     feedAggregateView(row);
-    if (room) {
+    if (room && !room.archived) {
       bumpBackgroundRoom(room.id, row, opts.countUnread ?? true);
     }
   }
@@ -2840,16 +2891,13 @@ function createSession(): ChatSession {
       invalidateNavUnreadCounts();
       forgetRoom(id);
       rooms.update((rs) => rs.filter((r) => r.id !== id));
-      if (get(activeRoomId) === id) {
-        const remaining = get(rooms);
-        if (remaining[0]) void selectRoom(remaining[0].id);
-        else showNoRoom();
-      }
+      if (get(activeRoomId) === id) void showFirstRoom();
       return;
     }
     const fresh = frame.room;
     if (!fresh || typeof fresh.id !== 'number') return;
     invalidateNavUnreadCounts();
+    const wasArchived = !!get(rooms).find((r) => r.id === fresh.id)?.archived;
     rooms.update((rs) => {
       const idx = rs.findIndex((r) => r.id === fresh.id);
       // The snapshot deliberately omits unread counts (they ride the `message`
@@ -2868,8 +2916,14 @@ function createSession(): ChatSession {
         return sortRoomsByActivity([...rs, added]);
       }
       const next = rs.slice();
+      // `in` for both, as for `shared` below.
+      const archived = 'archived' in fresh ? !!fresh.archived : next[idx].archived;
       next[idx] = {
         ...next[idx],
+        archived,
+        archived_at: 'archived_at' in fresh ? fresh.archived_at : next[idx].archived_at,
+        unread_count: archived ? 0 : next[idx].unread_count,
+        starred_count: archived ? 0 : next[idx].starred_count,
         name: fresh.name ?? next[idx].name,
         origin: fresh.origin ?? next[idx].origin,
         // `??` rather than a bare adopt: a promote sets this and an unbound
@@ -2906,6 +2960,10 @@ function createSession(): ChatSession {
       if ((fresh.brain ?? null) !== (rs[idx].brain ?? null)) dropRoomCatalogue(fresh.id);
       return next;
     });
+    if (wasArchived && !get(rooms).find((r) => r.id === fresh.id)?.archived) {
+      bringBackQueue(fresh.id);
+      void refreshRooms(); // the frame has neither its stars nor its activity
+    }
   }
 
   // Recovery routine shared by the server's `gap` frame and the client-side age
@@ -3348,7 +3406,7 @@ function createSession(): ChatSession {
       // namespace, so a room is picked out of the list that just arrived, the
       // way `init` picks one.
       if (get(activeRoomId) == null) {
-        const first = get(rooms)[0];
+        const first = firstListedRoom(get(rooms));
         if (first) await selectRoom(first.id);
         if (superseded()) return;
       }
@@ -3991,7 +4049,11 @@ function createSession(): ChatSession {
   // Shared by selectView and the mark-all-read reload of an open Unread view.
   // `entry` is a step into the pane, as against a reload of the open one: it
   // takes the read-on-view preference for the pane and may move the scroll.
-  async function loadViewPage(v: ChatView, opts: { entry?: boolean } = {}) {
+  async function loadViewPage(v: ChatPane, opts: { entry?: boolean } = {}) {
+    if (v === 'archived') {
+      loaded.set(true); // a list of rooms, which are in `rooms` already
+      return;
+    }
     if (opts.entry) paneReadsOnView = get(readOnView);
     // Unread is read top down with read on view, and a room clears only once
     // its oldest unread row is seen, so it loads as much as the endpoint gives.
@@ -4039,7 +4101,7 @@ function createSession(): ChatSession {
   // Enter an aggregate view: tear down the room's live machinery (stream,
   // queue, notif poll, paging state), deselect the room, and load the first
   // page. The rooms-refresh timer keeps running so sidebar badges stay live.
-  async function selectView(v: ChatView) {
+  async function selectView(v: ChatPane) {
     stopActive();
     view.set(v);
     saveSetting('chat.view', v);
@@ -4047,6 +4109,7 @@ function createSession(): ChatSession {
     messages.set([]);
     loaded.set(false);
     await loadViewPage(v, { entry: true });
+    if (v === 'archived') await refreshRooms();
   }
 
   // Star/unstar a transcript row optimistically; revert on failure. In the
@@ -4128,6 +4191,7 @@ function createSession(): ChatSession {
   // here would double-stream a task.
   async function loadOlder(): Promise<boolean> {
     const v = get(view);
+    if (v === 'archived') return false;
     if (v !== 'room') {
       // Aggregate views page the cross-room endpoint. No aux/notif dedup
       // bands here — the durable store is the only source — but dedup by
@@ -4233,7 +4297,7 @@ function createSession(): ChatSession {
   /** Take the last mount's rows off the screen, unless they are the selection
    * about to open. Offline nothing else would replace them (ISSUE-1445). With
    * nothing left to show, the selection is loading until it is answered for. */
-  function clearOtherRows(nextView: 'room' | ChatView, nextRoomId: number | null) {
+  function clearOtherRows(nextView: 'room' | ChatPane, nextRoomId: number | null) {
     if (get(view) !== nextView || get(activeRoomId) !== nextRoomId) {
       stashStrandedSends();
       messages.set([]);
@@ -4376,7 +4440,7 @@ function createSession(): ChatSession {
 
     // What `init` itself last put on screen. Anything else is the user's pick.
     let ours = { view: get(view), room: get(activeRoomId) };
-    const show = (nextView: 'room' | ChatView, roomId: number | null) => {
+    const show = (nextView: 'room' | ChatPane, roomId: number | null) => {
       clearOtherRows(nextView, roomId);
       view.set(nextView);
       activeRoomId.set(roomId);
@@ -4401,9 +4465,7 @@ function createSession(): ChatSession {
     };
 
     const savedView = loadSetting<string | null>('chat.view', null);
-    const restoredView = AGGREGATE_VIEWS.includes(savedView as ChatView)
-      ? (savedView as ChatView)
-      : null;
+    const restoredView = PANES.includes(savedView as ChatPane) ? (savedView as ChatPane) : null;
     const savedRoomId = loadSetting<number | null>('chat.activeRoomId', null);
     /** The room to open early: the one the URL names, else the saved one. */
     const wanted = (list: ChatRoom[]) =>
@@ -4570,13 +4632,13 @@ function createSession(): ChatSession {
       const early = opened as OpenedRoom | null;
       const userPicked =
         moved() && (get(view) !== 'room' || list.some((r) => r.id === get(activeRoomId)));
-      let paneToLoad: ChatView | null = null;
+      let paneToLoad: ChatPane | null = null;
       if (!userPicked) {
         const inUrl = open.room ? list.find((r) => r.token === open.room) : undefined;
         const pane = inUrl ? null : ((open.room ? null : open.view) ?? restoredView);
         const target = pane
           ? undefined
-          : (inUrl ?? list.find((r) => r.id === savedRoomId) ?? list[0]);
+          : (inUrl ?? list.find((r) => r.id === savedRoomId) ?? firstListedRoom(list));
         const standing =
           !moved() && !!target && early?.id === target.id && early.token === target.token;
         if (!standing && (early || moved())) {
@@ -4772,18 +4834,16 @@ function createSession(): ChatSession {
     rooms.update((r) => r.map((x) => (x.id === id ? { ...x, ...updated } : x)));
   }
 
-  async function updateRoomSettings(id: number, patch: RoomPatch) {
+  // Not for `archived`, which also moves the queue and the open room:
+  // `setRoomArchived`.
+  async function updateRoomSettings(id: number, patch: Omit<RoomPatch, 'archived'>) {
     // `cleared` is a report about this request, not room state, so it is taken
     // off before the merge — spread onto the record it would stay there for the
     // life of the session and read as a standing property of the room.
     const { cleared, ...updated } = await updateChatRoom(id, patch);
-    if (
-      patch.push_notifications !== undefined ||
-      patch.listed !== undefined ||
-      patch.archived !== undefined
-    )
+    if (patch.push_notifications !== undefined || patch.listed !== undefined)
       invalidateNotificationCounts();
-    if (patch.listed !== undefined || patch.archived !== undefined) invalidateNavUnreadCounts();
+    if (patch.listed !== undefined) invalidateNavUnreadCounts();
     if (patch.brain !== undefined) {
       // The room's model aliases were resolved through the brain it had when
       // they were fetched, and the picker's cache is per session. Without this
@@ -4861,11 +4921,9 @@ function createSession(): ChatSession {
     }
   }
 
-  // A room the user has just deleted or hidden takes its unsent messages with
-  // it: they were only ever going to be re-sent into that room, and holding
-  // them would leak an entry nothing can reach — or, for a hidden Talk room
-  // that the user's next message un-hides, resurrect them under a token that
-  // has come back.
+  // A room the user has just deleted, left or archived takes its unsent
+  // messages with it: they were only ever going to be re-sent into that room,
+  // and holding them would leak an entry nothing can reach.
   //
   // That covers a queued message as well as a failed one, and it is the only
   // place either is dropped, so the three callers (delete, archive, and a
@@ -4889,16 +4947,14 @@ function createSession(): ChatSession {
     // The cached transcript goes, and it goes here rather than only on a real
     // delete. A queue holds text the user committed to sending, so an archive
     // or another device's `remove` frame must not destroy it; a cache holds
-    // what the server already has, so keeping it buys a stale copy of a room
-    // that is off the list, and the room coming back refetches it in full.
+    // what the server already has, and opening the room fetches it again.
     forgetTranscript(cacheUserId(), token);
     // The *stored* copy deliberately stays. Two of this function's three
     // callers are recoverable — an archive is undone by unarchiving, and a
     // `remove` frame can be another device's edit — and dropping the key here
     // would make either of them destroy text the user committed to sending,
-    // silently and for good. Nothing can fire it in the meantime: a room
-    // missing from `$rooms` is not restored at all, and a restore always
-    // re-holds. `deleteRoom` drops the key on its own, because that one is not
+    // silently and for good. Nothing can fire it in the meantime: a room that
+    // is archived or missing from `$rooms` is not restored at all. `deleteRoom` drops the key on its own, because that one is not
     // recoverable; the TTL collects whatever else is left.
     messages.update((arr) => arr.filter((m) => !(isClientOnly(m) && m.roomToken === token)));
   }
@@ -4918,16 +4974,34 @@ function createSession(): ChatSession {
     if (key) dropStoredQueue(key);
   }
 
-  async function archiveRoom(id: number) {
-    await updateChatRoom(id, { archived: true });
-    invalidateNavUnreadCounts();
-    forgetRoom(id);
-    rooms.update((r) => r.filter((x) => x.id !== id));
-    if (get(activeRoomId) === id) {
-      const remaining = get(rooms);
-      if (remaining[0]) await selectRoom(remaining[0].id);
-      else showNoRoom();
+  /** Archive or unarchive a room for this user. The room stays in `rooms`
+   * either way, and nothing changes before the server has answered. */
+  async function setRoomArchived(id: number, archived: boolean): Promise<boolean> {
+    let updated: ChatRoom;
+    try {
+      updated = await updateChatRoom(id, { archived });
+    } catch {
+      notifyError(archived ? "Couldn't archive the room." : "Couldn't unarchive the room.", {
+        key: 'chat:room-archived',
+      });
+      return false;
     }
+    archiveAnswers += 1;
+    invalidateNavUnreadCounts();
+    invalidateNotificationCounts();
+    // An archived room has no counts, and an unarchived one has nothing unread.
+    rooms.update((r) =>
+      r.map((x) => (x.id === id ? { ...x, ...updated, unread_count: 0, starred_count: 0 } : x)),
+    );
+    if (archived) {
+      forgetRoom(id);
+      // `loadRefused` says so when the next room does not load.
+      if (get(activeRoomId) === id) void showFirstRoom().catch(() => {});
+    } else {
+      bringBackQueue(id);
+      void refreshRooms(); // its stars, and its place in the list
+    }
+    return true;
   }
 
   /** Whatever the server does with it for this user: hide, leave or delete. */
@@ -4944,8 +5018,7 @@ function createSession(): ChatSession {
       }
       return;
     }
-    // On success (or a 404 already-gone) drop it from the list, mirroring
-    // archiveRoom's fall-through when the active room disappears.
+    // On success (or a 404 already-gone) drop it from the list.
     // Read before `forgetRoom`, which is the last point at which the room is
     // still in `$rooms` to be looked up by id.
     const goneToken = roomTokenOf(id);
@@ -4954,11 +5027,7 @@ function createSession(): ChatSession {
     // stored copy goes too. Archive and a `remove` frame deliberately keep it.
     dropRoomQueue(goneToken);
     rooms.update((r) => r.filter((x) => x.id !== id));
-    if (get(activeRoomId) === id) {
-      const remaining = get(rooms);
-      if (remaining[0]) await selectRoom(remaining[0].id);
-      else showNoRoom();
-    }
+    if (get(activeRoomId) === id) await showFirstRoom();
   }
 
   async function selectRoomByToken(token: string): Promise<boolean> {
@@ -5644,9 +5713,10 @@ function createSession(): ChatSession {
     // mid-POST has not claimed it yet.
     if (get(status) !== 'idle' || activeStream !== null || streamQueue.length > 0) return false;
     if (get(messages).some((m) => m.sendState === 'sending')) return false;
-    const token = roomTokenOf(roomId);
-    if (!token) return false;
-    const head = sendQueue.get(token)?.[0];
+    const room = get(rooms).find((r) => r.id === roomId);
+    // The server answers 409 for an archived room, which would fail the message.
+    if (!room || room.archived) return false;
+    const head = sendQueue.get(room.token)?.[0];
     // An open send keeps its entry at the head until it resolves, and its row
     // may be off screen after a rebuild, so the row check above can miss it.
     return !!head && !head.held && !sendsInFlight.has(head.cid);
@@ -6858,7 +6928,7 @@ function createSession(): ChatSession {
     promoteRoom,
     claimHost,
     refreshRooms: () => refreshRooms(),
-    archiveRoom,
+    setRoomArchived,
     deleteRoom,
     sendSettled,
     sendReturned,

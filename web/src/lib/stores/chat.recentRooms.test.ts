@@ -323,7 +323,7 @@ describe('what happened to the room meanwhile', () => {
   });
 
   it.each([
-    ['archived', (s: ChatSession) => s.archiveRoom(1)],
+    ['archived', (s: ChatSession) => s.setRoomArchived(1, true)],
     ['deleted or left', (s: ChatSession) => s.deleteRoom(1)],
     ['removed on another device', async () => void emit('room', { action: 'remove', id: 1 })],
   ])('holds nothing of a room that was %s', async (_how, remove) => {

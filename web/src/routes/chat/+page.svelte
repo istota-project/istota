@@ -40,7 +40,7 @@
     Input,
   } from '@minot/ui';
   import LoadingOctopus from '$lib/components/chat/LoadingOctopus.svelte';
-  import { isHiddenRoom } from '$lib/stores/roomOrder';
+  import { isHiddenRoom, isListedRoom } from '$lib/stores/roomOrder';
   import { viewer } from '$lib/fileViewer/store.svelte';
   import { roomColorVar } from '$lib/roomColors';
   import Message from '$lib/components/chat/Message.svelte';
@@ -73,8 +73,8 @@
   import { isImeComposing } from '$lib/platform/input';
   import type {
     ChatAttachment,
+    ChatPane,
     ChatRoom,
-    ChatView,
     MailDiscuss,
     RoomMember,
     RoomOffView,
@@ -111,7 +111,7 @@
 
   type ChatSelection =
     | { kind: 'room'; room: string; task?: number; msg?: number; ts?: string }
-    | { kind: 'view'; view: ChatView }
+    | { kind: 'view'; view: ChatPane }
     | { kind: 'empty' };
   let selectionReady = $state(false);
   // While the URL is read for `init`, which has the list to check a room against.
@@ -130,6 +130,13 @@
       else await session.jumpToMsgId(selection.room, selection.msg);
     } else await session.selectRoomByToken(selection.room);
   }
+
+  const VIEW_LABELS: Record<ChatPane, string> = {
+    all: 'All messages',
+    unread: 'Unread',
+    starred: 'Starred',
+    archived: 'Archived',
+  };
 
   const chatSel = createUrlSelection<ChatSelection>({
     key: 'chat',
@@ -159,8 +166,8 @@
         }
         return selection;
       }
-      if (params.view === 'all' || params.view === 'unread' || params.view === 'starred') {
-        return { kind: 'view', view: params.view };
+      if (params.view && Object.hasOwn(VIEW_LABELS, params.view)) {
+        return { kind: 'view', view: params.view as ChatPane };
       }
       return null;
     },
@@ -176,18 +183,15 @@
   chatSel.start();
 
   // Cross-room views: the transcript pane renders either the active room
-  // ('room') or a read-only aggregate stream (all/unread/starred).
+  // ('room'), a read-only aggregate stream (all/unread/starred), or the
+  // archived rooms.
   const inViewMode = $derived($view !== 'room');
-  const VIEW_LABELS: Record<ChatView, string> = {
-    all: 'All messages',
-    unread: 'Unread',
-    starred: 'Starred',
-  };
   // An email thread the user has not listed goes in the collapsed "Email
-  // threads" group rather than the main list. Both keep the store's activity
-  // order. The listing still carries every room, since a deep link, the
-  // note's `re:` chip and the room stream open a room by finding it there.
-  const mainRooms = $derived($rooms.filter((r) => !isHiddenRoom(r)));
+  // threads" group rather than the main list, and an archived room in neither.
+  // Both lists keep the store's activity order. The listing still carries
+  // every room, since a deep link, the note's `re:` chip and the room stream
+  // open a room by finding it there.
+  const mainRooms = $derived($rooms.filter(isListedRoom));
   const hiddenRooms = $derived($rooms.filter(isHiddenRoom));
   // Opened by the user, or by a hidden room *becoming* the one on screen.
   // Keyed on a boolean, not on `hiddenRooms`: that is a new array on every
@@ -1335,7 +1339,7 @@
     }
   }
 
-  function selectView(v: ChatView) {
+  function selectView(v: ChatPane) {
     drawer.run(() => chatSel.push({ kind: 'view', view: v }));
   }
 
@@ -1533,7 +1537,7 @@
 <AppShell insetBottom={false}>
   {#snippet header()}
     <ShellHeader
-      title={inViewMode ? VIEW_LABELS[$view as ChatView] : activeRoom ? activeRoom.name : 'Chat'}
+      title={inViewMode ? VIEW_LABELS[$view as ChatPane] : activeRoom ? activeRoom.name : 'Chat'}
       onTitleClick={() => (sidebarOpen = !sidebarOpen)}
       titleActionLabel="open rooms"
     >
@@ -1591,7 +1595,7 @@
         <SidebarToggle
           open={sidebarOpen}
           label="Rooms"
-          count={$rooms.length}
+          count={mainRooms.length}
           onclick={() => (sidebarOpen = !sidebarOpen)}
         />
       {/snippet}
@@ -1734,7 +1738,7 @@
       <!-- Cross-room views, above the rooms list (mirrors the feeds sidebar's
 			     All / Unread / Starred entries). Selecting one deselects the room. -->
       <ViewFilters
-        current={$view === 'room' ? null : $view}
+        current={$view === 'room' || $view === 'archived' ? null : $view}
         href={(v) => `${base}/chat/?view=${v}`}
         onselect={selectView}
         unread={unreadTotal}

@@ -1292,7 +1292,7 @@ describe('chat store — cache write-through from the room stream', () => {
     api.updateChatRoom.mockResolvedValue(room(2));
     const s = await freshSession();
     await s.init();
-    await s.archiveRoom(2);
+    await s.setRoomArchived(2, true);
     expect(db.deleteTranscript).toHaveBeenCalledWith('alice', 't2');
     s.teardown();
   });
