@@ -5,8 +5,11 @@ value outside the lists is refused with its field and never repeated; two change
 cross both survive; and no failed read keeps a page from opening.
 """
 
+import json
 import logging
+import re
 import sqlite3
+from pathlib import Path
 from unittest.mock import AsyncMock
 
 import pytest
@@ -17,6 +20,7 @@ from tests.test_web_app import app, client, config  # noqa: F401 -- shared fixtu
 
 API = "/istota/api"
 BASE = f"{API}/settings/reading"
+WEB = Path(__file__).resolve().parents[1] / "web"
 ORIGIN = {"Origin": "https://example.com"}
 DEFAULTS = {"font": "system", "size_percent": 100, "spacing": "normal", "width": "normal"}
 
@@ -148,3 +152,26 @@ class TestGate:
         answer = await alice.put(BASE, json={"font": "serif"}, headers=headers)
         assert answer.status_code == 403
         assert _rows(config) == []
+
+
+class TestTheWebAppHasTheSameValues:
+    """A value that only the page has is a 400 on a click, and one that only the
+    server has cannot be picked. A default that differs moves everyone's text."""
+
+    def test_the_type_has_the_choices(self):
+        text = (WEB / "src/lib/api.ts").read_text(encoding="utf-8")
+        body = re.search(r"export interface ReadingPreferences \{(.*?)\n\}", text, re.S).group(1)
+        found = {
+            field: tuple(json.loads(value.strip().replace("'", '"')) for value in values.split("|"))
+            for field, values in re.findall(r"(\w+): ([^;]+);", body)
+        }
+        assert found == reading_routes.CHOICES
+
+    def test_the_defaults_are_equal(self):
+        text = (WEB / "src/lib/reading/preferences.svelte.ts").read_text(encoding="utf-8")
+        body = re.search(r"READING_DEFAULTS: ReadingPreferences = \{(.*?)\n\};", text, re.S).group(1)
+        found = {
+            field: json.loads(value.replace("'", '"'))
+            for field, value in re.findall(r"(\w+): ([^,]+),", body)
+        }
+        assert found == reading_routes.DEFAULTS
