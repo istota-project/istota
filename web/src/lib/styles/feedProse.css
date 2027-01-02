@@ -101,6 +101,10 @@
 .feed-prose figure:not(:has(img, video, iframe, table, pre)) {
   margin: 0 0 var(--space-1);
 }
+/* What is left is a caption, which stands as far off the text as a picture's does. */
+.feed-prose figure:has(figcaption:not(:empty)):not(:has(img, video, iframe, table, pre)) {
+  margin-bottom: var(--space-4);
+}
 .feed-prose figure:not(:has(img, video, iframe, table, pre)) figcaption {
   margin-top: 0;
 }
