@@ -682,7 +682,10 @@ describe('chat store — live room stream', () => {
     });
 
     it('keeps order when the viewer is refused a co-member’s task stream', async () => {
-      api.getTaskEvents.mockRejectedValue(new Error('not your task'));
+      // A server that does not mark the turn: the refusal alone has to end it.
+      api.getTaskEvents.mockRejectedValue(
+        Object.assign(new Error('not your task'), { status: 403 }),
+      );
       vi.useFakeTimers();
       api.getChatRooms.mockResolvedValue({ rooms: [room(1)] });
       api.getRoomEvents.mockResolvedValue({ events: [], cursor: 0, gap: false });
@@ -712,7 +715,18 @@ describe('chat store — live room stream', () => {
         12,
       );
       await vi.advanceTimersByTimeAsync(2000);
-      expect(order(s)).toEqual(['user:97:q1', 'assistant:97:a1', 'user:98:q2', 'assistant:98:']);
+      expect(order(s)).toEqual(['user:97:q1', 'assistant:97:a1', 'user:98:q2']);
+      expect(get(s.messages).some((m) => m.streaming)).toBe(false);
+      expect(get(s.status)).toBe('idle');
+      expect(get(s.activeTaskId)).toBeNull();
+
+      const asked = api.getTaskEvents.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(api.getTaskEvents.mock.calls.length).toBe(asked);
+
+      api.sendChatMessage.mockResolvedValue({ task_id: 99, status: 'pending' });
+      await s.send('mine');
+      expect(api.sendChatMessage).toHaveBeenCalledTimes(1);
       s.teardown();
     });
 
@@ -1931,6 +1945,186 @@ describe('chat store — live room stream', () => {
       api.updateChatRoom.mockResolvedValue(patched);
       await s.renameRoom(2, 'Renamed');
       expect(get(s.rooms).map((r) => r.name)).toEqual(['Renamed', 'Quiet']);
+      s.teardown();
+    });
+  });
+
+  describe('another member’s running turn (#1649)', () => {
+    const question = (over: Partial<Row> = {}) =>
+      row(10, 't1', {
+        role: 'user',
+        text: 'their question',
+        task_id: 97,
+        status: 'running',
+        author: 'Carol',
+        author_id: 'carol',
+        others_task: true,
+        ...over,
+      });
+    const order = (s: Awaited<ReturnType<typeof freshSession>>) =>
+      get(s.messages).map((m) => `${m.role}:${m.taskId ?? '-'}:${m.text}`);
+
+    async function onStream() {
+      const es = installFakeEventSource();
+      api.getChatRooms.mockResolvedValue({ rooms: [room(1), room(2)] });
+      api.getRoomEvents.mockResolvedValue({ events: [], cursor: 0, gap: false });
+      const s = await freshSession();
+      await s.init();
+      const stream = es.current!;
+      return { s, es, stream };
+    }
+
+    it('shows it as working without following it, so a send goes out at once', async () => {
+      const { s, es, stream } = await onStream();
+      stream.emit('message', question(), '10');
+      stream.emit('working', { working_tasks: [97] });
+      expect(order(s)).toEqual(['user:97:their question', 'assistant:97:']);
+      expect(get(s.messages)[1].streaming).toBe(true);
+      expect(get(s.status)).toBe('idle');
+      expect(get(s.activeTaskId)).toBeNull();
+      expect(api.getTaskEvents).not.toHaveBeenCalled();
+      expect(es.opened).toBe(1);
+
+      api.sendChatMessage.mockResolvedValue({ task_id: 98, status: 'pending' });
+      await s.send('mine');
+      expect(api.sendChatMessage).toHaveBeenCalledTimes(1);
+      s.teardown();
+    });
+
+    it('finishes with the stored answer, whichever way the set moves after it', async () => {
+      const { s, stream } = await onStream();
+      stream.emit('message', question(), '10');
+      stream.emit('working', { working_tasks: [97] });
+      stream.emit('message', row(11, 't1', { text: 'the answer', task_id: 97 }), '11');
+      const answer = get(s.messages)[1];
+      expect(answer).toMatchObject({ text: 'the answer', msgId: 11, streaming: false });
+      stream.emit('working', { working_tasks: [] });
+      expect(order(s)).toEqual(['user:97:their question', 'assistant:97:the answer']);
+      s.teardown();
+    });
+
+    it('goes when the turn ends with no answer', async () => {
+      const { s, stream } = await onStream();
+      stream.emit('message', question(), '10');
+      stream.emit('working', { working_tasks: [97] });
+      stream.emit('working', { working_tasks: [] });
+      expect(order(s)).toEqual(['user:97:their question']);
+      s.teardown();
+    });
+
+    it('comes back with the room, and goes if the turn ended while away', async () => {
+      const { s, stream } = await onStream();
+      const page = (messages: Row[]) => ({
+        messages,
+        active_task: null,
+        active_tasks: [],
+        has_more: false,
+        oldest_cursor: null,
+      });
+      stream.emit('message', question(), '10');
+      stream.emit('working', { working_tasks: [97] });
+      api.getRoomMessages.mockImplementation(async (id: number) =>
+        page(id === 1 ? [question()] : []),
+      );
+      await s.selectRoom(2);
+      expect(order(s)).toEqual([]);
+      await s.selectRoom(1);
+      expect(order(s)).toEqual(['user:97:their question', 'assistant:97:']);
+      await s.selectRoom(2);
+      stream.emit('working', { working_tasks: [] });
+      await s.selectRoom(1);
+      expect(order(s)).toEqual(['user:97:their question']);
+      s.teardown();
+    });
+
+    it('follows the polling path when there is no stream', async () => {
+      vi.useFakeTimers();
+      api.getChatRooms.mockResolvedValue({ rooms: [room(1)] });
+      api.getRoomEvents.mockResolvedValue({ events: [], cursor: 0, gap: false });
+      const s = await freshSession();
+      await s.init();
+      const page = { cursor: 10, gap: false };
+      api.getRoomEvents.mockResolvedValueOnce({
+        ...page,
+        events: [question()],
+        working_tasks: [97],
+      });
+      api.getRoomEvents.mockResolvedValue({ ...page, events: [], working_tasks: [97] });
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(order(s)).toEqual(['user:97:their question', 'assistant:97:']);
+      api.getRoomEvents.mockResolvedValue({ ...page, events: [], working_tasks: [] });
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(order(s)).toEqual(['user:97:their question']);
+      s.teardown();
+    });
+
+    it('keeps an earlier turn of theirs above my own pending one after a load', async () => {
+      const { s, stream } = await onStream();
+      stream.emit('message', question(), '10');
+      stream.emit('working', { working_tasks: [97] });
+      api.getTaskEvents.mockResolvedValue({ events: [] });
+      const mine = { task_id: 98, status: 'pending', created_at: question().created_at };
+      api.getRoomMessages.mockImplementation(async (id: number) => ({
+        messages:
+          id === 1
+            ? [
+                question(),
+                row(11, 't1', { ...mine, role: 'user', text: 'mine' }),
+                { ...mine, role: 'assistant', text: '' } as unknown as Row,
+              ]
+            : [],
+        active_task: null,
+        active_tasks: id === 1 ? [{ id: 98, status: 'pending' }] : [],
+        has_more: false,
+        oldest_cursor: null,
+      }));
+      await s.selectRoom(2);
+      await s.selectRoom(1);
+      stream.emit('message', row(12, 't1', { text: 'answer 97', task_id: 97 }), '12');
+      stream.emit('working', { working_tasks: [] });
+      stream.emit('message', row(13, 't1', { text: 'answer 98', task_id: 98 }), '13');
+      expect(order(s)).toEqual([
+        'user:97:their question',
+        'user:98:mine',
+        'assistant:97:answer 97',
+        'assistant:98:answer 98',
+      ]);
+      s.teardown();
+    });
+  });
+
+  describe('the parts of one message', () => {
+    it('gives parts from history ids that no live part has (#1649)', async () => {
+      vi.useFakeTimers();
+      api.getChatRooms.mockResolvedValue({ rooms: [room(1)] });
+      api.getRoomEvents.mockResolvedValue({ events: [], cursor: 0, gap: false });
+      const kinds = ['text', 'thinking', 'steer', 'gate', 'tool'] as const;
+      api.getRoomMessages.mockResolvedValue({
+        messages: [
+          row(11, 't1', {
+            task_id: 5,
+            status: 'completed',
+            segments: Array.from({ length: 30 }, (_, i) => ({ kind: kinds[i % 5], text: `p${i}` })),
+          }),
+        ],
+        active_task: null,
+        active_tasks: [],
+        has_more: false,
+        oldest_cursor: null,
+      });
+      const s = await freshSession();
+      await s.init();
+      const { applyEvent } = await import('./segments');
+      const m = get(s.messages)[0];
+      const live = { ...m, segments: [], streaming: true, storedAnswer: false };
+      for (let i = 0; i < 6; i++) {
+        applyEvent(live, 'text_delta', { text: 'x' });
+        applyEvent(live, 'thinking', { text: 'y' });
+        applyEvent(live, 'steer', { text: 'z' });
+      }
+      const ids = [...m.segments, ...live.segments].map((seg) => seg.id);
+      expect(live.segments.length).toBeGreaterThan(6);
+      expect(new Set(ids).size).toBe(ids.length);
       s.teardown();
     });
   });

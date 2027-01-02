@@ -640,7 +640,10 @@ export async function readRooms(
         const value = req.result as Partial<CachedRooms> | undefined;
         if (!value || !Array.isArray(value.rooms) || !value.rooms.length) return;
         if (typeof value.savedAt !== 'number' || now - value.savedAt >= CACHE_TTL_MS) return;
-        done(value.rooms as ChatRoom[]);
+        // A release before #1649 could save a room twice, and the sidebar is
+        // keyed on the id.
+        const byId = new Map((value.rooms as ChatRoom[]).map((r) => [r.id, r]));
+        done([...byId.values()]);
       };
     },
     null,
