@@ -51,6 +51,19 @@ ERROR_TEXTS = {
 }
 
 
+def access_refusal(config: Config, account: accounts.MailAccount | None) -> str | None:
+    """Which of `ACCESS_REASONS` holds for a user's account, or None, by what is on
+    record. The password is not decrypted, so None is no promise of a sign-in.
+
+    The checks are ``mail.accounts.resolve_for_daemon``'s, in its order.
+    """
+    if not config.mail_accounts.enabled:
+        return "mail_accounts_disabled"
+    if account is None or not account.enabled:
+        return "account_not_found"
+    return None if account.has_imap_password else "password_missing"
+
+
 def sign_ins(config: Config, user_id: str, due: Iterable[SourceRecord]) -> str:
     """What the accounts of these folders sign in with, for the poll's environment.
 

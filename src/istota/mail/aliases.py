@@ -141,9 +141,14 @@ def service_for_label(label: str) -> str:
     return slug[:_SERVICE_MAX_CHARS].rstrip("-") or "unnamed"
 
 
+def catchall_on(config: Config) -> bool:
+    """Whether mail can reach an alias at all."""
+    return bool(config.email.catchall_domain and config.email.bot_domain)
+
+
 def require_catchall(config: Config) -> None:
     """Refuse while no mail could reach an alias. Every surface asks this first."""
-    if not config.email.catchall_domain or not config.email.bot_domain:
+    if not catchall_on(config):
         raise AliasRefused("catchall_off", "catch-all mode is off")
 
 
@@ -274,7 +279,7 @@ def _insert_alias(
         config.email.bot_local_part, config.email.shared_address, *settings.reserved_local_parts,
     }
     taken.update(user.lower() for user in config.users)
-    label = " ".join((label or "").split())[:LABEL_MAX_CHARS] or None
+    label = _stored_label(label)
     limit = settings.max_aliases_per_user
     for _ in range(_MINT_ATTEMPTS):
         local = generate_local_part(settings.local_part_length)
@@ -298,6 +303,10 @@ def _insert_alias(
             f"SELECT {_ALIAS_COLUMNS} FROM email_aliases WHERE id = ?", (cursor.lastrowid,),
         ).fetchone())
     raise AliasRefused("no_free_address", f"no free address in {_MINT_ATTEMPTS} draws")
+
+
+def _stored_label(label: str | None) -> str | None:
+    return " ".join((label or "").split())[:LABEL_MAX_CHARS] or None
 
 
 def get_alias_by_address(conn: sqlite3.Connection, address: str) -> Alias | None:
@@ -369,6 +378,16 @@ def revoke_feed_aliases(conn: sqlite3.Connection, user_id: str, feed_ref: str) -
         "WHERE user_id = ? AND feed_ref = ? AND purpose = 'feed' AND status != 'revoked'",
         (user_id, feed_ref),
     ).rowcount
+
+
+def label_feed_aliases(
+    conn: sqlite3.Connection, user_id: str, feed_ref: str, label: str,
+) -> None:
+    """Label every address of ``user_id``'s whose mail the source ``feed_ref`` reads."""
+    conn.execute(
+        "UPDATE email_aliases SET label = ? WHERE user_id = ? AND feed_ref = ? AND purpose = 'feed'",
+        (_stored_label(label), user_id, feed_ref),
+    )
 
 
 def restore_alias(
@@ -495,6 +514,14 @@ def list_messages(
         "AND (? IS NULL OR id < ?) ORDER BY id DESC LIMIT ?",
         (alias_id, user_id, before, before, max(0, limit)),
     )]
+
+
+def count_messages(conn: sqlite3.Connection, user_id: str) -> dict[int, int]:
+    """How many mails are filed under each of ``user_id``'s aliases, by alias id."""
+    return dict(conn.execute(
+        "SELECT alias_id, COUNT(*) FROM alias_messages WHERE user_id = ? GROUP BY alias_id",
+        (user_id,),
+    ).fetchall())
 
 
 def without_sign_in_mail(

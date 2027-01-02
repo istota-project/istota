@@ -278,6 +278,16 @@ def revoke_address(config: Config, user_id: str, source_id: int, alias_id: int) 
         aliases.revoke_alias(conn, user_id, alias_id)
 
 
+def rename_addresses(config: Config, user_id: str, source_id: int) -> None:
+    """Give a source's addresses its present name, which is their label on the
+    Aliases card. For after the commit of ``sources.update_source(name=…)``: no
+    lock on one database is held while the other is written."""
+    with _own_source(config, user_id, source_id) as (_, source):
+        pass
+    with db.get_db(config.db_path) as conn:
+        aliases.label_feed_aliases(conn, user_id, source.label_id or "", source.label_name)
+
+
 def delete_source(config: Config, user_id: str, source_id: int) -> None:
     """Turn every address of a source off, then remove it with its feeds, their
     posts and its queue."""

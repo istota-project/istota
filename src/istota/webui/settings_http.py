@@ -61,12 +61,12 @@ async def read_string_body(request: Request, fields: set[str]) -> dict | JSONRes
         return refusal(400, "invalid_body", "The request body is not JSON.")
     if not isinstance(body, dict) or set(body) != fields:
         return refusal(400, "invalid_body", "The request does not have the expected fields.")
-    if not all(isinstance(value, str) and _is_text(value) for value in body.values()):
+    if not all(isinstance(value, str) and is_text(value) for value in body.values()):
         return refusal(400, "invalid_body", "The request does not have the expected fields.")
     return body
 
 
-def _is_text(value: str) -> bool:
+def is_text(value: str) -> bool:
     """False for half a surrogate pair, which JSON can spell and SQLite cannot store."""
     try:
         value.encode()

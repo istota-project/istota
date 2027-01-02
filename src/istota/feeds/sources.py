@@ -57,7 +57,12 @@ MAX_FEEDS_PER_ALIAS = 200
 
 
 class SourceError(ValueError):
-    """A change that was refused. Its text is for the user."""
+    """A change that was refused. Its text is for the user, and ``field`` the one
+    value it is about, where a form can show it beside that."""
+
+    def __init__(self, message: str, *, field: str | None = None):
+        super().__init__(message)
+        self.field = field
 
 
 # -- the store ----------------------------------------------------------------
@@ -112,7 +117,7 @@ def add_source(
             conn, f"{IMAP_SOURCE_SCHEME}{account_id}/{folder}", "imap", wanted, folder, *settings,
         )
         if row is None:
-            raise SourceError("This folder is already added.")
+            raise SourceError("This folder is already added.", field="folder")
         return _row_to_source(row)
 
     label = parse_gmail_source(url)
@@ -170,7 +175,8 @@ def _check_alias_name_free(
 ) -> None:
     known = _find_alias_source(conn, name)
     if known is not None and known.id != but_for:
-        raise SourceError(f'There is already an address named "{known.label_name}".')
+        raise SourceError(
+            f'There is already an address named "{known.label_name}".', field="name")
 
 
 def list_sources(conn: sqlite3.Connection) -> list[SourceRecord]:
@@ -237,7 +243,7 @@ def update_source(
     user moved elsewhere stay. ``category_id=None`` is no category. A new
     ``group_by`` is for later mail: the feeds there are stay as they are.
     ``name`` is for an address, since a label has the name Gmail gives it, and
-    leaves the titles of its feeds alone. Raises :class:`SourceError` for a
+    leaves the titles of its feeds alone; ``alias_mail.rename_addresses`` follows. Raises :class:`SourceError` for a
     value that is refused, ``LookupError`` for a source that does not exist.
     """
     source = _require_source(conn, source_id)
@@ -282,13 +288,13 @@ def _checked_rename(
 ) -> tuple[str, str]:
     """The URL and the name an address takes."""
     if source.provider == "imap":
-        raise SourceError("A folder has the name it has in the mail account.")
+        raise SourceError("A folder has the name it has in the mail account.", field="name")
     if source.provider != "alias":
-        raise SourceError("A Gmail label is renamed in Gmail.")
+        raise SourceError("A Gmail label is renamed in Gmail.", field="name")
     try:
         name = parse_alias_source(f"{ALIAS_SOURCE_SCHEME}{name}")
     except ValueError as e:
-        raise SourceError(str(e)) from None
+        raise SourceError(str(e), field="name") from None
     _check_alias_name_free(conn, name, but_for=source.id)
     return f"{ALIAS_SOURCE_SCHEME}{name}", name
 
@@ -855,7 +861,7 @@ def merge_mail_feed(conn: sqlite3.Connection, mail_feed_id: int, *, into: int) -
     mail_feed = _require_present(conn, mail_feed_id)
     target = _require_present(conn, into)
     if mail_feed.source_id != target.source_id:
-        raise SourceError("Only feeds of the same label or address can be merged.")
+        raise SourceError("Only feeds of the same label, address or folder can be merged.")
     if mail_feed.feed_id == target.feed_id:
         raise SourceError("These feeds are already merged.")
     conn.execute(

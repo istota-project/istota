@@ -8,6 +8,8 @@ dependencies to inject a tmp-path-backed FeedsContext. This mirrors how
 
 from __future__ import annotations
 
+import json
+import re
 import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
@@ -17,9 +19,11 @@ import pytest
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
+from istota.config import EmailConfig
 from istota.feeds import db as feeds_db
 from istota.feeds import routes, sources
-from istota.feeds.models import EntryRecord, FeedsContext, FetchedItem
+from istota.feeds._loader import resolve_for_user
+from istota.feeds.models import EntryRecord, FeedsContext, FetchedItem, imap_label_id
 from istota.feeds.routes import (
     get_user_context,
     require_auth,
@@ -27,10 +31,10 @@ from istota.feeds.routes import (
     verify_origin,
 )
 from istota.feeds.workspace import synthesize_feeds_context
-from istota.mail import gmail_api
+from istota.mail import accounts, aliases, gmail_api
 from tests.support.fake_gmail import FakeGmail
 from tests.test_feeds_gmail_token import (
-    DEAD, DRIVE, FULL, READ, TOKEN, WIDE, install,  # noqa: F401 — `install` is a fixture
+    DEAD, DRIVE, FULL, PASSWORD, READ, TOKEN, WIDE, install,  # noqa: F401 — `install` is a fixture
 )
 
 
@@ -847,7 +851,7 @@ class TestMailFeedsInTheSettingsSave:
 
     @pytest.mark.parametrize("url", [
         "gmail:Newsletters", " GMAIL:Newsletters", "gmail:harbour@example.com",
-        "gmail-feed:1",
+        "gmail-feed:1", "alias:Projects", "imap:1/Newsletters", "mail-feed:1",
     ])
     def test_a_payload_naming_one_is_refused(self, ctx, client, url):
         _seed(ctx)
@@ -861,7 +865,8 @@ class TestMailFeedsInTheSettingsSave:
         )
 
         assert resp.status_code == 400
-        assert "Gmail labels" in resp.json()["error"]
+        assert resp.json()["error"] == (
+            "A label, an address or a folder is added on the Mail card, not as a subscription.")
         assert client.get("/istota/api/feeds/config").json()["revision"] == page["revision"]
 
 
@@ -1977,7 +1982,7 @@ class TestTheConfigEndpointNormalizesFeedUrls:
 
 
 # ---------------------------------------------------------------------------
-# Sources: Gmail labels
+# Sources: Gmail labels, addresses and folders of a mail account
 # ---------------------------------------------------------------------------
 
 SOURCES = "/istota/api/feeds/sources"
@@ -2061,7 +2066,7 @@ def two(web):
 class TestSourcesPage:
     def test_an_empty_page(self, web):
         assert web.page() == {
-            "access": "ok",
+            "access": "ok", "aliases": "catchall_off", "mail_accounts": [],
             "categories": [
                 {"slug": "newsletters", "title": "newsletters"},
                 {"slug": "work", "title": "Work mail"},
@@ -2080,7 +2085,8 @@ class TestSourcesPage:
             conn.commit()
         page = web("GET")
         assert page.json()["sources"] == [{
-            "id": source_id, "label_id": "Label_1", "label": "Newsletters",
+            "id": source_id, "kind": "gmail", "label": "Newsletters", "label_id": "Label_1",
+            "account": None, "folder": None, "addresses": [], "held": 0,
             "category": "newsletters", "poll_interval_minutes": 15,
             "group_by": "sender", "skip_auth": True, "skip_transactional": True,
             "last_fetched_at": "2026-05-03T00:00:00+00:00", "last_throttled_at": None,
@@ -2396,6 +2402,357 @@ class TestChangingAMailFeed:
         web.refused(404, "POST", path, json={"into": 10**30})
 
 
+DOMAIN = "bot.example.com"
+
+
+@pytest.fixture
+def mail(web):
+    """The same, with addresses of Istota's own switched on."""
+    web.install.config.email = EmailConfig(
+        enabled=True, bot_email=f"istota@{DOMAIN}", catchall_domain=True)
+    return web
+
+
+def _address(web, name="Projects", **body):
+    """A source made with its first address."""
+    return web.ok("POST", "/alias", json={"name": name, **body})["source"]
+
+
+def _aliases(web, user="alice"):
+    """The address rows of a user, oldest first."""
+    with web.install.framework() as conn:
+        return list(reversed(aliases.list_aliases(conn, user)))
+
+
+def _file(web, address_id, subject="Confirm your subscription", user="alice"):
+    with web.install.framework() as conn:
+        alias = aliases.get_own_alias_by_id(conn, user, address_id)
+        assert aliases.file_message(
+            conn, web.install.config, alias, sender="list@example.org", subject=subject, body="Hi")
+
+
+class TestAnAddress:
+    def test_it_is_made_with_its_source(self, mail):
+        source = _address(
+            mail, " Projects ", category="work", group_by="label", skip_auth=False,
+            skip_transactional=False)
+        [alias] = _aliases(mail)
+        assert source == {
+            "id": source["id"], "kind": "alias", "label": "Projects", "label_id": None,
+            "account": None, "folder": None, "held": 0,
+            "addresses": [{"id": alias.id, "address": alias.alias, "status": "live",
+                           "last_received_at": None, "held": 0}],
+            "category": "work", "poll_interval_minutes": 15,
+            "group_by": "label", "skip_auth": False, "skip_transactional": False,
+            "last_fetched_at": None, "last_throttled_at": None, "last_error": None,
+            "last_error_reason": None, "error_count": 0,
+            "skipped": {"transactional": 0, "auth": 0, "unreadable": 0}, "feeds": [],
+        }
+        assert alias.alias.endswith(f"@{DOMAIN}") and alias.label == "Projects"
+        page = mail.page()
+        assert page["aliases"] == "ok" and page["sources"] == [source]
+        assert mail.google.asked == [] and mail.mailbox.calls == []
+
+    def test_the_settings_have_defaults(self, mail):
+        source = _address(mail)
+        assert (source["category"], source["group_by"]) == (None, "sender")
+        assert source["skip_auth"] is True and source["skip_transactional"] is True
+
+    def test_no_answer_holds_the_token(self, mail):
+        """Who knows it knows nothing an address tells, but it is on no surface."""
+        source = _address(mail)
+        mail.issue(source["id"])
+        [token] = [r["label_id"] for r in mail.rows("SELECT label_id FROM feed_sources")]
+        [alias] = _aliases(mail)
+        answers = [
+            mail("GET"), mail("PATCH", f"/{source['id']}", json={"name": "Work"}),
+            mail("POST", f"/{source['id']}/refresh"), mail("POST", f"/{source['id']}/addresses"),
+            mail("POST", f"/{source['id']}/addresses/{alias.id}/revoke"),
+            mail("POST", "/alias", json={"name": "Work"}),
+        ]
+        assert token and not any(token in a.text or "feed_ref" in a.text for a in answers)
+        assert not any("alias:" in a.text or "mail-feed:" in a.text for a in answers)
+
+    def test_with_catch_all_off_none_is_made(self, mail):
+        kept = _address(mail)
+        mail.install.config.email.catchall_domain = False
+        for path, body in (("/alias", {"name": "Work"}), (f"/{kept['id']}/addresses", None)):
+            answer = mail.refused(409, "POST", path, json=body)
+            assert answer == {
+                "error": "Addresses for mail are turned off on this server.",
+                "code": "catchall_off"}
+        page = mail.page()
+        assert page["aliases"] == "catchall_off" and page["sources"] == [kept]
+
+    def test_over_the_limit_no_source_is_left(self, mail):
+        kept = _address(mail)
+        mail.install.config.email.alias.max_aliases_per_user = 1
+        for path, body in (("/alias", {"name": "Work"}), (f"/{kept['id']}/addresses", None)):
+            answer = mail.refused(409, "POST", path, json=body)
+            assert answer["code"] == "limit" and "alice" not in answer["error"]
+        assert mail.page()["sources"] == [kept]
+
+    @pytest.mark.parametrize("name", [
+        "", "  ", "projects", "notes@example.com", "x" * 61, "one\ntwo", "\ud800", 7, None])
+    def test_a_refused_name_is_told_beside_the_field(self, mail, name):
+        kept = _address(mail)
+        other = _address(mail, "Work")
+        for method, path in (("POST", "/alias"), ("PATCH", f"/{other['id']}")):
+            answer = mail.refused(
+                400, method, path, content=json.dumps({"name": name}).encode())
+            assert answer["error"] and answer["field"] == "name"
+            assert "alias:" not in answer["error"]
+        assert mail.page()["sources"] == [kept, other] and len(_aliases(mail)) == 2
+
+    @pytest.mark.parametrize("body", [
+        {}, [], {"name": "Work", "category": "nowhere"}, {"name": "Work", "category": 1},
+        {"name": "Work", "group_by": "day"}, {"name": "Work", "skip_auth": "no"},
+    ])
+    def test_a_malformed_request_makes_nothing(self, mail, body):
+        assert mail.refused(400, "POST", "/alias", json=body)["error"]
+        assert mail.page()["sources"] == [] and _aliases(mail) == []
+
+    def test_it_is_replaced_and_the_feeds_stay(self, mail):
+        source = _address(mail)
+        mail.issue(source["id"])
+        path = f"/{source['id']}/addresses"
+        both = mail.ok("POST", path)["source"]
+        # The newest first, which is the one to give out.
+        new, old = both["addresses"]
+        assert old == source["addresses"][0] and new["status"] == "live"
+        # Turning one off needs no catch-all mode.
+        mail.install.config.email.catchall_domain = False
+        after = mail.ok("POST", f"{path}/{old['id']}/revoke")["source"]
+        assert after["addresses"] == [new, {**old, "status": "revoked"}]
+        assert len(after["feeds"]) == 1 and mail.page()["sources"] == [after]
+        assert mail.ok("POST", f"{path}/{old['id']}/revoke")["source"] == after
+
+    def test_when_mail_last_came_is_a_utc_instant(self, mail):
+        source = _address(mail)
+        with mail.install.framework() as conn:
+            conn.execute("UPDATE email_aliases SET last_received_at = '2026-05-03 07:02:11'")
+        [address] = mail.page()["sources"][0]["addresses"]
+        assert address["last_received_at"] == "2026-05-03T07:02:11Z", source
+
+    def test_held_counts_what_was_filed(self, mail):
+        """Not the two counts of the source, which a confirmation is in neither of
+        and Istota's own sign-in mail is in, though it is filed nowhere."""
+        source = _address(mail)
+        mail.ok("POST", f"/{source['id']}/addresses")
+        other = _address(mail, "Work")
+        first, second = [a.id for a in _aliases(mail)][:2]
+        for address_id in (first, first, second):
+            _file(mail, address_id)
+        with mail.install.feeds() as conn:
+            conn.execute("UPDATE feed_sources SET skipped_auth = 5 WHERE id = ?", (source["id"],))
+            conn.commit()
+        shown, empty = mail.page()["sources"]
+        assert shown["held"] == 3 and shown["skipped"]["auth"] == 5
+        assert [(a["id"], a["held"]) for a in shown["addresses"]] == [(second, 1), (first, 2)]
+        assert empty["id"] == other["id"] and empty["held"] == 0
+
+    def test_a_new_name_is_its_addresses_too(self, mail):
+        source, other = _address(mail), _address(mail, "Work")
+        mail.ok("POST", f"/{source['id']}/addresses")
+        with mail.install.framework() as conn:
+            aliases.mint_alias(conn, mail.install.config, "alice", "shop", label="Projects")
+        renamed = mail.ok("PATCH", f"/{source['id']}", json={"name": "Side projects"})["source"]
+        assert renamed["label"] == "Side projects" and renamed["category"] is None
+        assert [a.label for a in _aliases(mail)] == [
+            "Side projects", "Work", "Side projects", "Projects"]
+        # Its own name in other letters is free, another source's is not.
+        mail.ok("PATCH", f"/{source['id']}", json={"name": "side projects"})
+        mail.refused(400, "PATCH", f"/{other['id']}", json={"name": "SIDE PROJECTS"})
+        assert [a.label for a in _aliases(mail)][:2] == ["side projects", "Work"]
+
+    def test_removing_it_turns_its_addresses_off(self, mail):
+        source, other = _address(mail), _address(mail, "Work")
+        mail.ok("POST", f"/{source['id']}/addresses")
+        mail.issue(source["id"])
+        assert mail.ok("DELETE", f"/{source['id']}") == {"status": "ok"}
+        assert mail.page()["sources"] == [other]
+        assert [a.status for a in _aliases(mail)] == ["revoked", "live", "revoked"]
+        assert mail.rows("SELECT id FROM feeds") == mail.rows("SELECT id FROM feed_entries") == []
+        mail.refused(404, "DELETE", f"/{source['id']}")
+
+    def test_another_users_address_does_not_resolve(self, mail):
+        """Both have a source of the same id, each in a database of their own."""
+        alices = _address(mail)
+        mail.user = "bob"
+        bobs, second = _address(mail), _address(mail, "Work")
+        assert bobs["id"] == alices["id"]
+        with mail.install.framework() as conn:
+            shop = aliases.mint_alias(conn, mail.install.config, "bob", "shop")
+        before = mail.page()
+        assert alices["addresses"][0]["address"] not in str(before)
+        for address_id in (
+            alices["addresses"][0]["id"], second["addresses"][0]["id"], shop.id, 999, 2**62,
+        ):
+            mail.refused(404, "POST", f"/{bobs['id']}/addresses/{address_id}/revoke")
+        for path in ("/999/addresses", f"/999/addresses/{bobs['addresses'][0]['id']}/revoke"):
+            mail.refused(404, "POST", path)
+        assert mail.page() == before
+        assert [a.status for a in _aliases(mail)] == ["live"]
+
+    def test_a_label_has_no_addresses(self, mail):
+        label, source = mail.add(), _address(mail)
+        mail.refused(404, "POST", f"/{label['id']}/addresses")
+        mail.refused(
+            404, "POST", f"/{label['id']}/addresses/{source['addresses'][0]['id']}/revoke")
+        answer = mail.refused(400, "PATCH", f"/{label['id']}", json={"name": "Mine"})
+        assert answer == {"error": "A Gmail label is renamed in Gmail.", "field": "name"}
+        mail.ok("DELETE", f"/{label['id']}")
+        assert mail.page()["sources"] == [source]
+
+    def test_with_feeds_switched_off_meanwhile_nothing_is_there(self, mail):
+        """The user's database was found, and the module goes off before the work."""
+        source = _address(mail)
+        context = resolve_for_user("alice", mail.install.config)
+        mail.app.dependency_overrides[get_user_context] = lambda: context
+        mail.install.config.users["alice"].disabled_modules = ["feeds"]
+        mail.refused(404, "POST", "/alias", json={"name": "Work"})
+        mail.refused(404, "POST", f"/{source['id']}/addresses")
+        mail.refused(404, "DELETE", f"/{source['id']}")
+        assert [a.status for a in _aliases(mail)] == ["live"]
+
+
+class TestAFolderOfAMailAccount:
+    def test_the_users_enabled_accounts_are_offered(self, web):
+        ready = web.install.add_account()
+        bare = web.install.add_account(slug="old", password=None)
+        off = web.install.add_account(slug="off")
+        web.install.add_account("bob", "bobs")
+        with web.install.framework() as conn:
+            accounts.ensure_account(conn, "alice", slug="off", enabled=False)
+            accounts.ensure_account(
+                conn, "alice", slug="work", label="Work mail", default_folder="Lists")
+        answer = web("GET")
+        assert answer.json()["mail_accounts"] == [
+            {"id": bare, "label": "old", "address": "old@example.com",
+             "default_folder": "INBOX", "available": False,
+             "reason": "The password of this mail account is missing. Enter it in Settings."},
+            {"id": ready, "label": "Work mail", "address": "work@example.com",
+             "default_folder": "Lists", "available": True, "reason": ""},
+        ], off
+        assert not any(w in answer.text for w in (PASSWORD, "imap.example.com", "bob"))
+        web.install.config.mail_accounts.enabled = False
+        assert {(a["available"], a["reason"]) for a in web.page()["mail_accounts"]} == {
+            (False, "Connected mail accounts are turned off on this server.")}
+
+    def test_it_is_stored_and_due(self, web):
+        account = web.install.add_account()
+        source = web.ok("POST", "/imap", json={
+            "account_id": account, "folder": " INBOX/Newsletters ", "category": "work",
+            "poll_interval_minutes": 60, "group_by": "label", "skip_auth": False,
+            "skip_transactional": False})["source"]
+        assert source == {
+            "id": source["id"], "kind": "imap", "label": "INBOX/Newsletters", "label_id": None,
+            "account": {"id": account, "label": "work", "address": "work@example.com"},
+            "folder": "INBOX/Newsletters", "addresses": [], "held": 0,
+            "category": "work", "poll_interval_minutes": 60,
+            "group_by": "label", "skip_auth": False, "skip_transactional": False,
+            "last_fetched_at": None, "last_throttled_at": None, "last_error": None,
+            "last_error_reason": None, "error_count": 0,
+            "skipped": {"transactional": 0, "auth": 0, "unreadable": 0}, "feeds": [],
+        }
+        assert web.page()["sources"] == [source]
+        assert web.rows("SELECT url, label_id FROM feed_sources") == [{
+            "url": f"imap:{account}/INBOX/Newsletters",
+            "label_id": imap_label_id(account, "INBOX/Newsletters")}]
+        with web.install.feeds() as conn:
+            assert len(sources.sources_due_for_poll(conn, provider="imap")) == 1
+
+    def test_the_settings_have_defaults(self, web):
+        source = web.ok("POST", "/imap", json={
+            "account_id": web.install.add_account(), "folder": "inbox"})["source"]
+        assert (source["folder"], source["category"]) == ("INBOX", None)
+        assert (source["poll_interval_minutes"], source["group_by"]) == (15, "sender")
+        assert source["skip_auth"] is True and source["skip_transactional"] is True
+
+    def test_only_an_account_of_the_users_will_do(self, web):
+        web.install.add_account()
+        bobs = web.install.add_account("bob", "bobs")
+        off = web.install.add_account(slug="off")
+        with web.install.framework() as conn:
+            accounts.ensure_account(conn, "alice", slug="off", enabled=False)
+        for account in (bobs, off, 999, 0, -1, 10**30):
+            answer = web.refused(
+                404, "POST", "/imap", json={"account_id": account, "folder": "Newsletters"})
+            assert answer == {
+                "error": "This mail account is turned off or was removed. See Settings.",
+                "code": "account_not_found"}
+        assert web.page()["sources"] == []
+
+    @pytest.mark.parametrize("code", ["mail_accounts_disabled", "password_missing"])
+    def test_an_account_that_cannot_be_read_is_refused(self, web, code):
+        account = web.install.add_account(password=None)
+        web.install.config.mail_accounts.enabled = code == "password_missing"
+        answer = web.refused(
+            409, "POST", "/imap", json={"account_id": account, "folder": "Newsletters"})
+        assert answer["code"] == code and answer["error"]
+        assert web.page()["sources"] == []
+
+    @pytest.mark.parametrize("folder", ["", "  ", "a\r\nb", "x" * 255, "\ud800", 7, None])
+    def test_a_refused_folder_is_told_beside_the_field(self, web, folder):
+        account = web.install.add_account()
+        answer = web.refused(400, "POST", "/imap", content=json.dumps(
+            {"account_id": account, "folder": folder}).encode())
+        assert answer["error"] and answer["field"] == "folder"
+        assert web.page()["sources"] == []
+
+    @pytest.mark.parametrize("body", [
+        [], {"folder": "Newsletters"}, {"account_id": "1"}, {"account_id": True},
+        {"account_id": None}, {"category": "nowhere"}, {"poll_interval_minutes": 4},
+        {"group_by": "day"}, {"skip_auth": 0},
+    ])
+    def test_a_malformed_request_is_refused(self, web, body):
+        account = web.install.add_account()
+        if body and "folder" not in body:
+            body = {"account_id": account, "folder": "Newsletters", **body}
+        assert web.refused(400, "POST", "/imap", json=body)["error"]
+        assert web.page()["sources"] == []
+
+    def test_a_folder_is_added_once(self, web):
+        web.install.add_account()
+        account = web.install.add_account(slug="other")
+        web.install.add_folder(account)
+        answer = web.refused(
+            400, "POST", "/imap", json={"account_id": account, "folder": "Newsletters"})
+        assert answer == {"error": "This folder is already added.", "field": "folder"}
+
+    def test_it_is_changed_and_removed_like_a_label(self, web):
+        source_id = web.install.add_folder(web.install.add_account())
+        web.issue(source_id)
+        source = web.ok("PATCH", f"/{source_id}", json={
+            "category": "work", "poll_interval_minutes": 60})["source"]
+        assert (source["category"], source["poll_interval_minutes"]) == ("work", 60)
+        answer = web.refused(400, "PATCH", f"/{source_id}", json={"name": "Mine"})
+        assert answer["field"] == "name" and "folder" in answer["error"].lower()
+        web.refused(404, "POST", f"/{source_id}/addresses")
+        assert web.ok("DELETE", f"/{source_id}") == {"status": "ok"}
+        assert web.page()["sources"] == web.rows("SELECT id FROM feeds") == []
+
+    def test_its_account_is_named_while_there_is_one(self, web):
+        account = web.install.add_account()
+        source_id = web.install.add_folder(account)
+        bobs = web.install.add_folder(web.install.add_account("bob", "bobs"))
+        with web.install.feeds() as conn:
+            conn.execute("UPDATE feed_sources SET mailbox = 'login@imap.example.com'")
+            conn.commit()
+        with web.install.framework() as conn:
+            accounts.ensure_account(conn, "alice", slug="work", enabled=False)
+        answer = web("GET")
+        by_id = {s["id"]: s for s in answer.json()["sources"]}
+        assert by_id[source_id]["account"]["label"] == "work"
+        # A row that names somebody else's account tells nothing of it.
+        assert by_id[bobs]["account"] is None
+        assert "bobs" not in answer.text and "login@" not in answer.text
+        with web.install.framework() as conn:
+            accounts.delete_account(conn, "alice", account)
+        [gone, _] = web.page()["sources"]
+        assert (gone["account"], gone["folder"]) == (None, "Newsletters")
+
+
 _NEWSLETTER_CHANGES = [
     ("PATCH", "", {"title": "Taken"}), ("POST", "/remove", None), ("POST", "/restore", None),
     ("POST", "/merge", {"into": 1}), ("POST", "/split", {"match_text": "Weekend", "title": "Taken"}),
@@ -2433,15 +2790,15 @@ class TestWhoseSourceItIs:
             for method in getattr(route, "methods", ())
             if route.path == one or route.path.startswith(many)
         ]
-        assert len(listed) == 11
+        assert len(listed) == 15
         web.app.dependency_overrides[verify_origin] = refuse
         for method, path in listed:
-            path = path.replace("{source_id}", "1").replace("{mail_feed_id}", "1")
+            path = re.sub(r"{\w+}", "1", path)
             answer = web.client.request(method, path, json={})
             assert (answer.status_code == 403) is (method != "GET"), (method, path)
         web.app.dependency_overrides[require_auth] = refuse
         for method, path in listed:
-            path = path.replace("{source_id}", "1").replace("{mail_feed_id}", "1")
+            path = re.sub(r"{\w+}", "1", path)
             assert web.client.request(method, path, json={}).status_code == 403
 
 

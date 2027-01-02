@@ -590,7 +590,7 @@ def parse_alias_source(value: object) -> str:
         raise ValueError("An address for feeds is written alias:<name>.")
     name = _as_text(value)[len(ALIAS_SOURCE_SCHEME):].strip()
     if not name:
-        raise ValueError("Give the address a name, as in alias:Projects.")
+        raise ValueError("Give the address a name, for example Projects.")
     if len(name) > MAX_ALIAS_SOURCE_NAME_CHARS:
         raise ValueError(
             f"A name has at most {MAX_ALIAS_SOURCE_NAME_CHARS} characters."

@@ -17,14 +17,16 @@ import json
 import logging
 import sqlite3
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Annotated
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Path, Query, Request
 from fastapi.responses import JSONResponse, PlainTextResponse
 
+from istota import db
+from istota.feeds import account_access, alias_mail, gmail_access, sources
 from istota.feeds import db as feeds_db
-from istota.feeds import gmail_access, sources
 from istota.feeds._loader import UserNotFoundError, resolve_for_user
 from istota.feeds._migrate import ensure_initialised
 from istota.feeds.image_dedupe import (
@@ -36,18 +38,25 @@ from istota.feeds.image_dedupe import (
 from istota.feeds.image_urls import image_identity
 from istota.feeds.models import (
     GMAIL_SOURCE_SCHEME,
+    GROUP_BY_SENDER,
+    IMAP_SOURCE_SCHEME,
     FeedsContext,
     MailFeedRecord,
     SourceRecord,
     default_poll_interval_for,
     detect_source_type,
     http_image_url,
+    imap_label_id,
     is_mail_feed_url,
     is_source_url,
     normalize_feed_url,
+    parse_imap_label_id,
+    parse_imap_source,
 )
 from istota.feeds.retention import resolve_max_entries_per_feed
+from istota.lib.date_parse import iso_utc
 from istota.lib.web_url import safe_http_url
+from istota.mail import accounts, aliases
 from istota.mail.gmail_api import GmailError
 from istota.reading.sanitize import sanitize_html
 from istota.webui.request_guards import BodyError, read_bounded_upload
@@ -56,7 +65,7 @@ from istota.webui.router_stubs import (  # noqa: F401
     require_auth,  # re-exported: `webui/app.py` keys `dependency_overrides` on it
     verify_origin,
 )
-from istota.webui.settings_http import request_config
+from istota.webui.settings_http import is_text, request_config
 
 
 logger = logging.getLogger("istota.feeds.routes")
@@ -685,11 +694,12 @@ async def api_import_opml(
 
 
 # ---------------------------------------------------------------------------
-# Sources — Gmail labels
+# Sources — Gmail labels, addresses of Istota's, folders of a mail account
 #
 # These act at once and are not part of the save above. A change answers with
 # the source as it then stands, in the shape the list has. The mailbox and a
-# mail feed's identity are in no answer, since both are mail addresses.
+# mail feed's identity are in no answer, since both are mail addresses, nor is
+# the token that joins a source to its addresses.
 # ---------------------------------------------------------------------------
 
 
@@ -706,6 +716,64 @@ class _NoGmail(Exception):
         self.reason = reason
 
 
+class _NoMailAccount(Exception):
+    """A folder of this account cannot be read. ``reason`` is one of
+    `account_access.ACCESS_REASONS`."""
+
+    def __init__(self, reason: str):
+        super().__init__(reason)
+        self.reason = reason
+
+
+# Why there is no new address, by `AliasRefused.reason`.
+_NO_ADDRESS = {
+    "catchall_off": "Addresses for mail are turned off on this server.",
+    "limit": "You have as many addresses as this server allows. Turn one off first.",
+}
+
+
+@dataclass(frozen=True)
+class _Linked:
+    """What the framework database has to say of a user's sources."""
+
+    aliases: list[aliases.Alias]
+    held: dict[int, int]  # filed mails by alias id
+    accounts: list[accounts.MailAccount]
+
+
+def _linked(config, user_id: str) -> _Linked:
+    with db.get_db(config.db_path) as conn:
+        return _Linked(
+            aliases=aliases.list_aliases(conn, user_id),
+            held=aliases.count_messages(conn, user_id),
+            accounts=accounts.list_accounts(conn, user_id),
+        )
+
+
+def _account_payload(account: accounts.MailAccount) -> dict:
+    return {
+        "id": account.id,
+        "label": account.label or account.slug,
+        "address": account.from_address or account.imap_username,
+    }
+
+
+def _account_choices(config, linked: _Linked) -> list[dict]:
+    """The enabled accounts, with why a folder of one cannot be read."""
+    choices = []
+    for account in linked.accounts:
+        if not account.enabled:
+            continue
+        refused = account_access.access_refusal(config, account)
+        choices.append({
+            **_account_payload(account),
+            "default_folder": account.default_folder,
+            "available": refused is None,
+            "reason": account_access.ERROR_TEXTS[refused] if refused else "",
+        })
+    return choices
+
+
 def _mail_feed_payload(mail_feed: MailFeedRecord, slugs: dict[int, str]) -> dict:
     return {
         "id": mail_feed.id,
@@ -719,12 +787,40 @@ def _mail_feed_payload(mail_feed: MailFeedRecord, slugs: dict[int, str]) -> dict
 
 
 def _source_payload(
-    conn: sqlite3.Connection, source: SourceRecord, slugs: dict[int, str],
+    conn: sqlite3.Connection, source: SourceRecord, slugs: dict[int, str], linked: _Linked,
 ) -> dict:
+    """One source, with the same keys for every ``kind``.
+
+    ``label`` is the label, the address's name or the folder. ``label_id`` is
+    Gmail's and for a label only. ``addresses`` has those turned off too, the
+    newest first. ``account`` is None for a folder whose account is gone.
+    """
+    addresses, account, folder = [], None, None
+    if source.provider == "alias":
+        addresses = [
+            {
+                "id": alias.id,
+                "address": alias.alias,
+                "status": alias.status,
+                "last_received_at": iso_utc(alias.last_received_at),
+                "held": linked.held.get(alias.id, 0),
+            }
+            for alias in linked.aliases if alias.feed_ref == source.label_id
+        ]
+    if source.provider == "imap":
+        named = parse_imap_label_id(source.label_id)
+        folder = source.label_name
+        account = next(
+            (_account_payload(a) for a in linked.accounts if named and a.id == named[0]), None)
     return {
         "id": source.id,
-        "label_id": source.label_id,
+        "kind": source.provider,
         "label": source.label_name,
+        "label_id": source.label_id if source.provider == "gmail" else None,
+        "account": account,
+        "folder": folder,
+        "addresses": addresses,
+        "held": sum(address["held"] for address in addresses),
         "category": slugs.get(source.category_id or 0),
         "poll_interval_minutes": source.poll_interval_minutes,
         "group_by": source.group_by,
@@ -758,8 +854,8 @@ async def _json_object(request: Request) -> dict:
 
 def _text(body: dict, key: str) -> str:
     value = body.get(key)
-    if not isinstance(value, str):
-        raise sources.SourceError(f"{key} must be text.")
+    if not isinstance(value, str) or not is_text(value):
+        raise sources.SourceError(f"{key} must be text.", field=key)
     return value
 
 
@@ -806,19 +902,51 @@ def _refused_source_change(error: Exception) -> JSONResponse:
             {"error": gmail_access.ERROR_TEXTS[error.reason], "code": error.reason},
             status_code=status,
         )
-    if isinstance(error, LookupError):
+    if isinstance(error, _NoMailAccount):
+        status = 404 if error.reason == "account_not_found" else 409
         return JSONResponse(
-            {"error": "There is no such label or feed."}, status_code=404,
+            {"error": account_access.ERROR_TEXTS[error.reason], "code": error.reason},
+            status_code=status,
         )
-    return JSONResponse({"error": str(error)}, status_code=400)
+    if isinstance(error, aliases.AliasRefused):
+        text = _NO_ADDRESS.get(error.reason, "The address could not be made. Try again.")
+        return JSONResponse({"error": text, "code": error.reason}, status_code=409)
+    if isinstance(error, (LookupError, UserNotFoundError)):
+        return JSONResponse(
+            {"error": "This is no longer in your feeds. Reload the page."}, status_code=404,
+        )
+    answer = {"error": str(error)}
+    if isinstance(error, sources.SourceError) and error.field:
+        answer["field"] = error.field
+    return JSONResponse(answer, status_code=400)
+
+
+# What a change can be refused with. `AliasRefused` is a ValueError, as is
+# `SourceError`, and any other ValueError is a fault.
+_REFUSALS = (
+    LookupError, UserNotFoundError, aliases.AliasRefused, sources.SourceError,
+    _NoGmail, _NoMailAccount,
+)
+
+
+async def _changed(apply: Callable[[], dict], *, status: str = "ok") -> dict | JSONResponse:
+    """The answer to a change that gives the source as it then stands."""
+    try:
+        payload = await asyncio.to_thread(apply)
+    except _REFUSALS as e:
+        return _refused_source_change(e)
+    return {"status": status, "source": payload}
 
 
 async def _change_source(
-    ctx: FeedsContext, work: Callable[[sqlite3.Connection], int], *, status: str = "ok",
+    ctx: FeedsContext, config, work: Callable[[sqlite3.Connection], int], *,
+    status: str = "ok",
 ) -> dict | JSONResponse:
     """Run ``work``, which returns the source's id, in one transaction."""
 
     def _apply() -> dict:
+        # Before the lock, so that none is held while the other database is read.
+        linked = _linked(config, ctx.user_id)
         with feeds_db.connect(ctx.db_path) as conn:
             # The lock before the first read, so that a poll's message is stored
             # either before the change or after it.
@@ -827,19 +955,27 @@ async def _change_source(
             if source is None:
                 raise LookupError
             slugs = {c.id: c.slug for c in feeds_db.list_categories(conn)}
-            payload = _source_payload(conn, source, slugs)
+            payload = _source_payload(conn, source, slugs, linked)
             conn.commit()
         return payload
 
-    try:
-        payload = await asyncio.to_thread(_apply)
-    except (LookupError, sources.SourceError) as e:
-        return _refused_source_change(e)
-    return {"status": status, "source": payload}
+    return await _changed(_apply, status=status)
+
+
+def _read_source(ctx: FeedsContext, config, source_id: int) -> dict:
+    """A source after a change that `alias_mail` has committed."""
+    linked = _linked(config, ctx.user_id)
+    with feeds_db.connect(ctx.db_path) as conn:
+        conn.execute("BEGIN")
+        source = sources.get_source(conn, source_id)
+        if source is None:
+            raise LookupError
+        slugs = {c.id: c.slug for c in feeds_db.list_categories(conn)}
+        return _source_payload(conn, source, slugs, linked)
 
 
 async def _change_mail_feed(
-    ctx: FeedsContext, source_id: int, mail_feed_id: int,
+    ctx: FeedsContext, config, source_id: int, mail_feed_id: int,
     work: Callable[[sqlite3.Connection], object],
 ) -> dict | JSONResponse:
     """:func:`_change_source`, for a mail feed that is this source's own."""
@@ -851,7 +987,7 @@ async def _change_mail_feed(
         work(conn)
         return source_id
 
-    return await _change_source(ctx, _checked)
+    return await _change_source(ctx, config, _checked)
 
 
 def _own_gmail_labels(config, user_id: str) -> list[dict]:
@@ -869,8 +1005,10 @@ def _own_gmail_labels(config, user_id: str) -> list[dict]:
 async def api_sources(
     ctx: FeedsContext = Depends(get_user_context), config=Depends(request_config),
 ):
-    """The sources with their mail feeds, the saved categories and ``access``,
-    which is what is on record: this is a page load, and Google is not asked."""
+    """The sources with their mail feeds, the saved categories, and what can be
+    added: ``access`` for a label, ``aliases`` for an address, ``mail_accounts``
+    for a folder. All by what is on record, since this is a page load: neither
+    Google nor a mail server is asked."""
 
     def _read() -> dict:
         refused = gmail_access.access_refusal(config, ctx.user_id)
@@ -878,9 +1016,14 @@ async def api_sources(
             conn.execute("BEGIN")
             categories = feeds_db.list_categories(conn)
             slugs = {c.id: c.slug for c in categories}
-            found = [_source_payload(conn, s, slugs) for s in sources.list_sources(conn)]
+            listed = sources.list_sources(conn)
+            # After the sources, or one made meanwhile would show without its address.
+            linked = _linked(config, ctx.user_id)
+            found = [_source_payload(conn, s, slugs, linked) for s in listed]
         return {
             "access": refused or "ok",
+            "aliases": "ok" if aliases.catchall_on(config) else "catchall_off",
+            "mail_accounts": _account_choices(config, linked),
             "categories": [{"slug": c.slug, "title": c.title} for c in categories],
             "sources": found,
         }
@@ -935,7 +1078,117 @@ async def api_add_source(
             # A label named like an address is refused with a plain ValueError.
             raise sources.SourceError(str(e)) from None
 
-    return await _change_source(ctx, _add)
+    return await _change_source(ctx, config, _add)
+
+
+@router.post("/sources/alias")
+async def api_add_address_source(
+    request: Request,
+    _csrf: None = Depends(verify_origin),
+    ctx: FeedsContext = Depends(get_user_context),
+    config=Depends(request_config),
+):
+    """Make an address of Istota's whose mail is read as feeds, under ``name``."""
+    try:
+        body = await _json_object(request)
+        name = _text(body, "name")
+        given = _source_settings(body)
+    except sources.SourceError as e:
+        return _refused_source_change(e)
+
+    def _add() -> dict:
+        with feeds_db.connect(ctx.db_path) as conn:
+            category_id = _named_category(conn, body).get("category_id")
+        try:
+            source, _ = alias_mail.create_source(
+                config, ctx.user_id, name=name, category_id=category_id,
+                group_by=given.get("group_by", GROUP_BY_SENDER),
+                skip_auth=given.get("skip_auth", True),
+                skip_transactional=given.get("skip_transactional", True),
+            )
+        except (aliases.AliasRefused, sources.SourceError):
+            raise
+        except ValueError as e:
+            raise sources.SourceError(str(e), field="name") from None
+        return _read_source(ctx, config, source.id)
+
+    return await _changed(_add)
+
+
+@router.post("/sources/imap")
+async def api_add_folder_source(
+    request: Request,
+    _csrf: None = Depends(verify_origin),
+    ctx: FeedsContext = Depends(get_user_context),
+    config=Depends(request_config),
+):
+    """Add a folder of one of the user's mail accounts.
+
+    No mail server is asked here, so a folder that does not exist is found by the
+    first poll, and told on the source.
+    """
+    try:
+        body = await _json_object(request)
+        account_id = body.get("account_id")
+        if isinstance(account_id, bool) or not isinstance(account_id, int):
+            raise sources.SourceError("account_id must be a whole number.", field="account_id")
+        folder = _text(body, "folder")
+        given = _source_settings(body)
+        await asyncio.to_thread(_require_readable_account, config, ctx.user_id, account_id)
+        try:
+            named = parse_imap_source(f"{IMAP_SOURCE_SCHEME}{account_id}/{folder}")
+        except ValueError as e:
+            raise sources.SourceError(str(e), field="folder") from None
+    except (_NoMailAccount, sources.SourceError) as e:
+        return _refused_source_change(e)
+
+    return await _change_source(ctx, config, lambda conn: sources.add_source(
+        conn, f"{IMAP_SOURCE_SCHEME}{named[0]}/{named[1]}", label_id=imap_label_id(*named),
+        **given, **_named_category(conn, body),
+    ).id)
+
+
+def _require_readable_account(config, user_id: str, account_id: int) -> None:
+    """Raises :class:`_NoMailAccount`. Another user's account is one that is not there."""
+    with db.get_db(config.db_path) as conn:
+        account = accounts.get_account_by_id(conn, user_id, account_id) if (
+            0 < account_id <= _MAX_ID) else None
+    refused = account_access.access_refusal(config, account)
+    if refused is not None:
+        raise _NoMailAccount(refused)
+
+
+@router.post("/sources/{source_id}/addresses")
+async def api_add_address(
+    source_id: RowId,
+    _csrf: None = Depends(verify_origin),
+    ctx: FeedsContext = Depends(get_user_context),
+    config=Depends(request_config),
+):
+    """Make another address for an address source. Those it has go on working."""
+
+    def _add() -> dict:
+        alias_mail.add_address(config, ctx.user_id, source_id)
+        return _read_source(ctx, config, source_id)
+
+    return await _changed(_add)
+
+
+@router.post("/sources/{source_id}/addresses/{alias_id}/revoke")
+async def api_revoke_address(
+    source_id: RowId,
+    alias_id: RowId,
+    _csrf: None = Depends(verify_origin),
+    ctx: FeedsContext = Depends(get_user_context),
+    config=Depends(request_config),
+):
+    """Turn one address of a source off. The feeds and their posts stay."""
+
+    def _revoke() -> dict:
+        alias_mail.revoke_address(config, ctx.user_id, source_id, alias_id)
+        return _read_source(ctx, config, source_id)
+
+    return await _changed(_revoke)
 
 
 @router.patch("/sources/{source_id}")
@@ -944,16 +1197,27 @@ async def api_update_source(
     request: Request,
     _csrf: None = Depends(verify_origin),
     ctx: FeedsContext = Depends(get_user_context),
+    config=Depends(request_config),
 ):
-    """Change the settings the body names: category, interval, grouping, what is left out."""
+    """Change the settings the body names: category, interval, grouping, what is
+    left out or held, and the ``name`` of an address."""
     try:
         body = await _json_object(request)
-        given = _source_settings(body)
+        given: dict[str, Any] = _source_settings(body)
+        if "name" in body:
+            given["name"] = _text(body, "name")
     except sources.SourceError as e:
         return _refused_source_change(e)
-    return await _change_source(ctx, lambda conn: sources.update_source(
+    changed = await _change_source(ctx, config, lambda conn: sources.update_source(
         conn, source_id, **given, **_named_category(conn, body),
     ).id)
+    if "name" in given and not isinstance(changed, JSONResponse):
+        try:
+            await asyncio.to_thread(
+                alias_mail.rename_addresses, config, ctx.user_id, source_id)
+        except (LookupError, UserNotFoundError) as e:
+            return _refused_source_change(e)
+    return changed
 
 
 @router.delete("/sources/{source_id}")
@@ -961,17 +1225,27 @@ async def api_delete_source(
     source_id: RowId,
     _csrf: None = Depends(verify_origin),
     ctx: FeedsContext = Depends(get_user_context),
+    config=Depends(request_config),
 ):
-    """Remove a source with its feeds and their entries. Gmail keeps the mail."""
+    """Remove a source with its feeds and their entries. What was read from Gmail or
+    a mail account is still there. An address is turned off first, and for good:
+    its mail has no source to go to."""
 
-    def _delete() -> bool:
+    def _delete() -> None:
         with feeds_db.connect(ctx.db_path) as conn:
-            deleted = sources.delete_source(conn, source_id)
-            conn.commit()
-        return deleted
+            source = sources.get_source(conn, source_id)
+            if source is None:
+                raise LookupError
+            if source.provider != "alias":
+                sources.delete_source(conn, source_id)
+                conn.commit()
+                return
+        alias_mail.delete_source(config, ctx.user_id, source_id)
 
-    if not await asyncio.to_thread(_delete):
-        return _refused_source_change(LookupError())
+    try:
+        await asyncio.to_thread(_delete)
+    except (LookupError, UserNotFoundError) as e:
+        return _refused_source_change(e)
     return {"status": "ok"}
 
 
@@ -980,6 +1254,7 @@ async def api_refresh_source(
     source_id: RowId,
     _csrf: None = Depends(verify_origin),
     ctx: FeedsContext = Depends(get_user_context),
+    config=Depends(request_config),
 ):
     """Have the next scheduled run read this source."""
 
@@ -987,7 +1262,7 @@ async def api_refresh_source(
         sources.make_due(conn, source_id, release_claim=False)
         return source_id
 
-    return await _change_source(ctx, _due, status="queued")
+    return await _change_source(ctx, config, _due, status="queued")
 
 
 @router.patch("/sources/{source_id}/feeds/{mail_feed_id}")
@@ -997,6 +1272,7 @@ async def api_update_mail_feed(
     request: Request,
     _csrf: None = Depends(verify_origin),
     ctx: FeedsContext = Depends(get_user_context),
+    config=Depends(request_config),
 ):
     """Change a mail feed's title or category, whichever the body names."""
     try:
@@ -1005,7 +1281,7 @@ async def api_update_mail_feed(
     except sources.SourceError as e:
         return _refused_source_change(e)
     return await _change_mail_feed(
-        ctx, source_id, mail_feed_id,
+        ctx, config, source_id, mail_feed_id,
         lambda conn: sources.update_mail_feed(
             conn, mail_feed_id, **given, **_named_category(conn, body),
         ),
@@ -1018,9 +1294,10 @@ async def api_remove_mail_feed(
     mail_feed_id: RowId,
     _csrf: None = Depends(verify_origin),
     ctx: FeedsContext = Depends(get_user_context),
+    config=Depends(request_config),
 ):
     return await _change_mail_feed(
-        ctx, source_id, mail_feed_id,
+        ctx, config, source_id, mail_feed_id,
         lambda conn: sources.remove_mail_feed(
             conn, mail_feed_id, now=datetime.now(timezone.utc),
         ),
@@ -1033,9 +1310,10 @@ async def api_restore_mail_feed(
     mail_feed_id: RowId,
     _csrf: None = Depends(verify_origin),
     ctx: FeedsContext = Depends(get_user_context),
+    config=Depends(request_config),
 ):
     return await _change_mail_feed(
-        ctx, source_id, mail_feed_id,
+        ctx, config, source_id, mail_feed_id,
         lambda conn: sources.restore_mail_feed(conn, mail_feed_id),
     )
 
@@ -1047,18 +1325,19 @@ async def api_merge_mail_feed(
     request: Request,
     _csrf: None = Depends(verify_origin),
     ctx: FeedsContext = Depends(get_user_context),
+    config=Depends(request_config),
 ):
     """Move the mail feed into the feed of ``into``, another one of this source."""
     try:
         into = (await _json_object(request)).get("into")
         if isinstance(into, bool) or not isinstance(into, int):
-            raise sources.SourceError("into must be the id of a feed of this label.")
+            raise sources.SourceError("into must be the id of another feed of this source.")
     except sources.SourceError as e:
         return _refused_source_change(e)
     if not 0 < into <= _MAX_ID:
         return _refused_source_change(LookupError())
     return await _change_mail_feed(
-        ctx, source_id, mail_feed_id,
+        ctx, config, source_id, mail_feed_id,
         lambda conn: sources.merge_mail_feed(conn, mail_feed_id, into=into),
     )
 
@@ -1070,6 +1349,7 @@ async def api_split_mail_feed(
     request: Request,
     _csrf: None = Depends(verify_origin),
     ctx: FeedsContext = Depends(get_user_context),
+    config=Depends(request_config),
 ):
     """Send later mail that contains ``match_text`` to a new feed, ``title``."""
     try:
@@ -1078,7 +1358,7 @@ async def api_split_mail_feed(
     except sources.SourceError as e:
         return _refused_source_change(e)
     return await _change_mail_feed(
-        ctx, source_id, mail_feed_id,
+        ctx, config, source_id, mail_feed_id,
         lambda conn: sources.split_mail_feed(
             conn, mail_feed_id, match_text=match_text, title=title,
         ),
@@ -1103,7 +1383,10 @@ def _validate_feeds_config(cfg: dict) -> str | None:
         if not raw_url:
             return "every feed needs a non-empty url"
         if is_source_url(raw_url) or is_mail_feed_url(raw_url):
-            return "A Gmail label is added on the Gmail labels card, not as a subscription."
+            return (
+                "A label, an address or a folder is added on the Mail card, "
+                "not as a subscription."
+            )
         # A provider identifier that normalizes away — `arena:`, `arena:/` —
         # is refused here rather than skipped in the apply loop (ISSUE-432).
         # The save is wholesale-replace, so a skipped feed is also a *deleted*
