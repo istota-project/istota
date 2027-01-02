@@ -317,6 +317,7 @@ PERSONAL_TABLES = (
     "email_own_sends",
     "mail_job_sends",
     "workspace_pins",
+    "reading_prefs",
     "group_briefing_preferences",
     "group_briefing_group_preferences",
     "heartbeat_state",

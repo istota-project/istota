@@ -4294,6 +4294,9 @@ async def api_me(request: Request, response: Response, user: dict = Depends(_req
     identity = getattr(request.state, "web_auth_identity", None)
     username = user["username"]
     show_nav_unread_badges = await asyncio.to_thread(_user_show_nav_unread_badges, username)
+    from istota.webui.reading_routes import prefs_or_defaults
+    reading = await asyncio.to_thread(
+        prefs_or_defaults, _config.db_path if _config else None, username)
     is_admin = _user_is_web_admin(username)
     features: dict = {
         "chat": True,  # web chat is always-on
@@ -4385,6 +4388,8 @@ async def api_me(request: Request, response: Response, user: dict = Depends(_req
         "display_name": user.get("display_name", username),
         "bot_name": _config.bot_name if _config else "Istota",
         "show_nav_unread_badges": show_nav_unread_badges,
+        # Here so that the first page drawn already has them.
+        "reading": reading,
         "is_admin": is_admin,
         "features": features,
         "contact": contact,
@@ -24650,6 +24655,11 @@ app.include_router(_alias_links, prefix="/istota")
 from istota.webui.forge_account_routes import router as _forge_account_router
 
 app.include_router(_forge_account_router, prefix="/istota/api", tags=["forge-accounts"])
+
+# Settings > Preferences, Reading, on the same shared stubs.
+from istota.webui.reading_routes import router as _reading_router
+
+app.include_router(_reading_router, prefix="/istota/api", tags=["reading"])
 
 # Workspace is a core page, independent of per-user module switches.
 from istota.webui.workspace_routes import require_auth as _workspace_require_auth
