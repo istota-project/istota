@@ -267,6 +267,7 @@
   <Modal
     open={true}
     variant="viewer"
+    width="calc(40rem + 2 * 40px + 2px)"
     title={entry.feed.title || 'Feed entry'}
     bodyKey={entry.id}
     onOpenAutoFocus={focusPost}
@@ -417,6 +418,15 @@
 
   .reader {
     outline: none;
+  }
+
+  /* 40px beside the text at every width above the viewer's phone step, the body's
+     own padding included; the column narrows, not the margin. The panel's
+     `width` above is the column, both margins and the border. */
+  @media (min-width: 641px) {
+    .reader {
+      padding-inline: calc(40px - var(--space-3));
+    }
   }
 
   /* One column, the width of the list view's, pictures included. */

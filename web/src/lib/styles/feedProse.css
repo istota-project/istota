@@ -15,13 +15,21 @@
   margin-bottom: 0;
 }
 
-.feed-prose p,
-.feed-prose ul,
-.feed-prose ol,
-.feed-prose dl,
-.feed-prose pre,
-.feed-prose table {
-  margin: 0 0 var(--space-3);
+/* Mail puts labels and pictures in bare divs, which have no margin and sit at any
+   depth, so the block after one brings the gap. Between two of these it
+   collapses into the larger margin below. Stacked divs stay close: they are as
+   often the lines of one thing, a date under a name. */
+.feed-prose :is(p, ul, ol, dl, pre, table, blockquote) {
+  margin: var(--space-2) 0 var(--space-3);
+}
+
+/* A div with a picture and no block in it. */
+.feed-prose
+  div:not(
+    figure *,
+    :has(p, div, ul, ol, dl, pre, table, blockquote, figure, figcaption, h1, h2, h3, h4, h5, h6)
+  ):has(img, video) {
+  margin: var(--space-2) 0 var(--space-3);
 }
 
 .feed-prose :is(h1, h2, h3, h4, h5, h6) {
@@ -35,8 +43,11 @@
   font-size: var(--feed-heading);
 }
 
-/* A heading the post opens with, however deep a mail nests it. */
-.feed-prose :is(h1, h2, h3, h4, h5, h6):first-child:not(.feed-prose :not(:first-child) *) {
+/* What the post opens with, however deep a mail nests it. */
+.feed-prose
+  :is(h1, h2, h3, h4, h5, h6, p, ul, ol, dl, pre, table, blockquote, div):first-child:not(
+    .feed-prose :not(:first-child) *
+  ) {
   margin-top: 0;
 }
 
@@ -44,14 +55,13 @@
   padding-left: var(--space-6);
 }
 .feed-prose li + li {
-  margin-top: var(--space-1);
+  margin-top: var(--space-2);
 }
-.feed-prose li > p {
-  margin-bottom: var(--space-1);
+.feed-prose li > :is(p, ul, ol) {
+  margin-block: var(--space-2);
 }
 
 .feed-prose blockquote {
-  margin: 0 0 var(--space-3);
   padding-left: var(--space-3);
   border-left: 2px solid var(--border-default);
   color: var(--text-muted);
@@ -82,6 +92,12 @@
   border: 1px solid var(--border-subtle);
   text-align: left;
 }
+.feed-prose :is(td, th, figcaption) > :first-child {
+  margin-top: 0;
+}
+.feed-prose :is(td, th, figcaption) > :last-child {
+  margin-bottom: 0;
+}
 
 .feed-prose hr {
   margin: var(--space-4) 0;
@@ -96,6 +112,10 @@
   margin-top: var(--space-1);
   font-size: var(--text-sm);
   color: var(--text-muted);
+}
+/* Some mail captions a bare picture, so no figure's margin follows. */
+.feed-prose figcaption:not(figure *, :empty) {
+  margin-bottom: var(--space-4);
 }
 /* A figure whose picture was lifted out of the body, often with nothing left. */
 .feed-prose figure:not(:has(img, video, iframe, table, pre)) {
