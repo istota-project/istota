@@ -22,9 +22,24 @@ class TestLines:
             "<div>Bring a coat.</div><div>Jeanne</div></div>"
         )
         assert _text(html) == (
-            '<p dir="ltr">Hi,</p><p dir="ltr">The boat leaves at nine.</p>'
-            '<p dir="ltr">Bring a coat.</p><p dir="ltr">Jeanne</p>'
+            '<p dir="ltr">Hi,</p><p dir="ltr">The boat leaves at nine.<br>Bring a coat.<br>Jeanne</p>'
         )
+
+    @pytest.mark.parametrize("html, expected", [
+        ("Hi,<div>one</div><div>two<br></div><div>three</div>", "<p>Hi,<br>one<br>two<br>three</p>"),
+        ("<div>one<br><br></div><div>two</div>", "<p>one</p><p>two</p>"),
+        # Two groups of lines, such as a mail and its signature.
+        ("<div>one</div><div><div>Jeanne</div><div>Office</div></div><div>two</div>",
+         "<p>one</p><p>Jeanne<br>Office</p><p>two</p>"),
+        ('<div dir="rtl">one</div><div>two</div>', '<p dir="rtl">one</p><p>two</p>'),
+        ("<div>one</div><p>two</p><div>three</div>", "<p>one</p><p>two</p><p>three</p>"),
+    ])
+    def test_lines_are_one_paragraph_up_to_a_blank_one(self, html, expected):
+        assert _text(html) == expected
+
+    def test_only_a_letter_is_read_as_typed_lines(self):
+        assert _text("<div>one</div><div><br></div><div>two</div><div>three</div>", NEWSLETTER) == (
+            "<p>one</p><p>two</p><p>three</p>")
 
     def test_a_newsletter_of_layout_tables_keeps_its_lines(self):
         html = (
@@ -42,7 +57,7 @@ class TestLines:
         ("<details><summary>a</summary>b</details>", "<p>a</p><p>b</p>"),
         ("<ul><li>a</li><li><p>b</p>c<ol><li>d</li></ol></li></ul>",
          "<ul><li>a</li><li>b<p>c</p><ol><li>d</li></ol></li></ul>"),
-        ("<blockquote>a<div>b</div></blockquote>", "<blockquote><p>a</p><p>b</p></blockquote>"),
+        ("<blockquote>a<div>b</div></blockquote>", "<blockquote><p>a<br>b</p></blockquote>"),
         ("<p>a<br><br>b<br></p>", "<p>a<br><br>b</p>"),
         ("<pre>\n\n a\n   <b>b</b><br>c</pre>d", "<pre>\n\n a\n   b\nc</pre><p>d</p>"),
         ("<p><i>a</i> <u>b</u> &lt;i&gt; &amp;amp;</p>", "<p>a b &lt;i&gt; &amp;amp;</p>"),
@@ -50,7 +65,7 @@ class TestLines:
          '<p dir="rtl">a</p><blockquote dir="rtl"><p dir="ltr">b</p><p dir="rtl">c</p></blockquote>'),
         # A link over several blocks is one in each.
         ('<a href="https://x.test/a"><div>a</div><div>b</div></a>c',
-         '<p><a href="https://x.test/a">a</a></p><p><a href="https://x.test/a">b</a></p><p>c</p>'),
+         '<p><a href="https://x.test/a">a</a><br><a href="https://x.test/a">b</a><br>c</p>'),
     ])
     def test_each_kind_of_block(self, html, expected):
         assert _text(html) == expected

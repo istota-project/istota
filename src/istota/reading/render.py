@@ -105,7 +105,9 @@ def _shown(html: str | None, options: Options) -> tuple[str, int]:
     """Cleaned HTML in the view that was asked for, and how many of its pictures
     are blocked. Ends in the sanitizer."""
     if options.view == "text":
-        return sanitize_text_view(as_text_view(sanitize_html(html) or "")), 0
+        return sanitize_text_view(as_text_view(
+            sanitize_html(html) or "", join_lines=options.profile.keep_lines,
+        )), 0
     if options.image_url is None:
         return sanitize_html(html) or "", 0
     return map_pictures(sanitize_html(html, keep_cid=True) or "", options.image_url)

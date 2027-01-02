@@ -49,7 +49,9 @@ A stored post is sanitized again when it is served, not cleaned again. An RSS or
 
 `quotes.py` is the one copy of the patterns. `threads.new_text` and `split_new_text` are calls into it, so a pattern added for the fold also changes what the mail poller reads as new text, and with that `outbound/origin.py`, `transport/email/answers.py` and `rooms/private_replies.py`. Run their tests with it.
 
-- **English, German, French, Polish, Spanish and Italian attribution lines are known.** In the last three a line counts only with a digit or an email address, since "Il medico ha scritto:" is an ordinary sentence and everything under a match is cut.
+- **English, German, French, Polish, Spanish and Italian attribution lines are known.** In the last three a line counts only with a digit or an email address, since "Il medico ha scritto:" is an ordinary sentence and everything under a match is cut. Gmail's Polish line has no first word of its own, so it must open with the day or the date, or hold an address.
+- **A letter's blank lines are kept, as `<div><br></div>`.** People type mail as `div` lines with a blank one between paragraphs (Gmail, Apple Mail), or as Outlook paragraphs without a margin, which become `div` lines when one of them is blank. The Text view joins such lines with `<br>` and starts a paragraph at a blank one or at the edge of a group. Posts and newsletters lose every empty block (`Profile.keep_lines`).
+- **An end tag that was left out does not nest what follows.** `html.parser` puts the second of `<p>a<p>b` inside the first, so one hidden paragraph would hide the rest of the post. `_Parser` closes the innermost element as a browser does, but never through an open link or emphasis.
 - **Only trailing history is folded.** A quote with the sender's words under it is an inline reply and stays. A signature under the quote does not count as words.
 - **A forward is never folded**, and nor is anything when no words or pictures would be left above. Hiding too little costs a scroll. Hiding the message loses it.
 - Both halves are sanitized on their own, so each is well formed.

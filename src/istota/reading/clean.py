@@ -136,7 +136,7 @@ def _clean_tree(
     survey = _survey(root, profile)
     if profile.web_post and not any(isinstance(child, Tag) for child in root.contents):
         return _text_as_html("".join(survey.text)), None, survey
-    writer = _Writer([], survey.data_tables, address, profile)
+    writer = _Writer([], survey.data_tables, address, profile, tight_lines=survey.blank_tight_line)
     if profile.fold_quotes:
         folded = _write_folded(root, subject, writer)
         if folded:
@@ -149,7 +149,7 @@ def _clean_tree(
         platforms.drop_chrome(out, subject)
     if profile.drop_repeated_title:
         _drop_repeated_title(out, subject)
-    return "".join(out).strip() if found.shown else None, None, survey
+    return "".join(_with_blank_lines(out)).strip() if found.shown else None, None, survey
 
 
 def _write_folded(root: Tag, subject: str, writer: _Writer) -> tuple[str, str] | None:
@@ -178,9 +178,36 @@ def _write_folded(root: Tag, subject: str, writer: _Writer) -> tuple[str, str] |
                 _write_text(node, quoted, _TOP)
     if not _shows_something(main.out) or not _shows_something(quoted.out):
         return None
-    while main.out[-1] == "<br>" or not main.out[-1].strip():
-        main.out.pop()
-    return "".join(main.out).strip(), "".join(quoted.out).strip()
+    out = _with_blank_lines(main.out)
+    while out[-1] in ("<br>", _BLANK_LINE) or not out[-1].strip():
+        out.pop()
+    return "".join(out).strip(), "".join(_with_blank_lines(quoted.out)).strip()
+
+
+# A `div`, because a `<br>` after words only ends their line.
+_BLANK_LINE = "<div><br></div>"
+# What stands apart from the block beside it without one.
+_SPACED_RE = re.compile(r"</?(?:p|[uod]l|pre|table|blockquote|h[1-6r]|figure)\b")
+
+
+def _with_blank_lines(out: list[str]) -> list[str]:
+    """``out`` with one blank line where there were several, and none at either
+    end or beside a block that has a gap of its own."""
+    kept: list[str] = []
+    before = ""
+    is_due = False
+    for piece in out:
+        if piece == _BLANK_LINE:
+            is_due = bool(before)
+            continue
+        if piece.strip() and not piece.startswith("</"):
+            if is_due and not _SPACED_RE.match(before) and not _SPACED_RE.match(piece):
+                kept.append(_BLANK_LINE)
+            is_due = False
+        if piece.strip():
+            before = piece
+        kept.append(piece)
+    return kept
 
 
 def _shows_something(out: list[str]) -> bool:
@@ -253,7 +280,29 @@ class _Soup(BeautifulSoup):
         super().pushTag(tag)
 
 
+# What ends an element whose end tag was left out, which the parser would nest.
+# One hidden paragraph would then hide all that follows it.
+_ROW_PARTS = frozenset({"p", "td", "th", "tr"})
+_ENDED_BY: dict[str, frozenset[str]] = {
+    **dict.fromkeys(BLOCKS | {"center", "table", "hr"}, frozenset({"p"})),
+    "li": frozenset({"p", "li"}),
+    **dict.fromkeys(("dt", "dd"), frozenset({"p", "dt", "dd"})),
+    **dict.fromkeys(("td", "th"), frozenset({"p", "td", "th"})),
+    "tr": _ROW_PARTS,
+    **dict.fromkeys(("tbody", "tfoot"), _ROW_PARTS | {"caption", "thead", "tbody"}),
+}
+
+
 class _Parser(BeautifulSoupHTMLParser):
+    def handle_starttag(
+        self, tag: str, attrs: list[tuple[str, str | None]], handle_empty_element: bool = True,
+    ) -> None:
+        # Only the innermost ones, so that no open link or emphasis is cut off.
+        ended = _ENDED_BY.get(tag, frozenset())
+        while ended and self.soup.currentTag is not None and self.soup.currentTag.name in ended:
+            self.soup.handle_endtag(self.soup.currentTag.name)
+        super().handle_starttag(tag, attrs, handle_empty_element)
+
     def handle_endtag(self, tag: str, check_already_closed: bool = True) -> None:
         # The check searches a list with an item for every <br> so far, for
         # every end tag. An end tag with nothing open is ignored without it.
@@ -515,6 +564,8 @@ class _Survey:
     text: list[str] = field(default_factory=list)
     data_tables: set[int] = field(default_factory=set)
     web_url: str | None = None
+    #: A paragraph with no margin is blank, so the others are lines.
+    blank_tight_line: bool = False
 
 
 def _survey(root: Tag, profile: Profile) -> _Survey:
@@ -545,6 +596,8 @@ def _survey_tag(tag: Tag, survey: _Survey, table: _Table | None, *, hidden: bool
             survey.web_url = safe_http_url(tag.get("href"))
     if table is not None and not hidden:
         _note_in_table(table, name)
+    if name == "p" and not survey.blank_tight_line:
+        survey.blank_tight_line = _is_tight(tag) and _is_blank_line(tag)
     if name == "table":
         role = tag.get("role", "").strip().lower()
         table = _Table(presentation=role == "presentation")
@@ -580,6 +633,36 @@ def _is_data(table: _Table, *, flatten: bool) -> bool:
     )
 
 
+_NO_MARGIN_RE = re.compile(r"0(?:\.0*)?(?:[a-z]+|%)?|0?\.0001pt")
+_BLANK_NODES = 8
+
+
+def _is_tight(tag: Tag) -> bool:
+    """Whether a paragraph has no margin, as Outlook writes each line. Its own
+    style sheet says so for the classes, and is not read here."""
+    if tag.get("class", "").lower().startswith(
+        ("msonormal", "msonospacing", "msoplaintext", "msolistparagraph"),
+    ):
+        return True
+    margins = _style(tag).get("margin", "").split()
+    return bool(margins) and all(_NO_MARGIN_RE.fullmatch(margin) for margin in margins)
+
+
+def _is_blank_line(tag: Tag) -> bool:
+    nodes = list(islice(tag.descendants, _BLANK_NODES))
+    has_height = False
+    for node in nodes:
+        if isinstance(node, Tag):
+            if node.name == "img":
+                return False
+            has_height = has_height or node.name == "br"
+        elif node.strip():
+            return False
+        else:
+            has_height = has_height or "\u00a0" in node
+    return has_height and len(nodes) < _BLANK_NODES
+
+
 # -- writing it ---------------------------------------------------------------
 
 
@@ -590,6 +673,8 @@ class _Writer(NamedTuple):
     profile: Profile
     #: The nodes of the trailing history, by ``id``. They are written elsewhere.
     folded: frozenset[int] = frozenset()
+    #: The paragraphs with no margin are lines.
+    tight_lines: bool = False
 
 
 class _Around(NamedTuple):
@@ -672,6 +757,8 @@ def _write(tag: Tag, writer: _Writer, around: _Around) -> _Found:
     if name == "picture":
         around = around._replace(picture=True)
     output = _output_name(name, around)
+    if name == "p" and writer.tight_lines and writer.profile.keep_lines and _is_tight(tag):
+        output = "div"
     if name in _ONLY_IN_SOME and name not in writer.profile.media:
         output = None
     if name in _PAGE and tag.get("dir", "").strip().lower() in ("rtl", "auto"):
@@ -748,7 +835,12 @@ def _write_element(
         del out[start + 1:]
         out.append(f"</{name}>")
     else:
+        is_blank_line = writer.profile.keep_lines and name == "div" and any(
+            piece in ("<br>", _BLANK_LINE) or "\u00a0" in piece for piece in out[start + 1:]
+        )
         del out[start:]
+        if is_blank_line:
+            out.append(_BLANK_LINE)
     return _NOTHING
 
 

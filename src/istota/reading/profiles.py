@@ -1,8 +1,8 @@
 """What each kind of outside body goes through in ``clean.py``.
 
-Hidden elements, tracking pixels, emoji pictures and empty blocks are handled
-the same for all. These are the rules that help one kind and would take content
-out of another.
+Hidden elements, tracking pixels and emoji pictures are handled the same for
+all. These are the rules that help one kind and would take content out of
+another.
 """
 
 from __future__ import annotations
@@ -31,6 +31,10 @@ class Profile:
     drop_small_pictures: bool
     #: A table with blocks in its cells is layout.
     flatten_tables: bool
+    #: Each block is a line that a person typed: a blank one is kept, as in a mail
+    #: of ``div`` lines or of Outlook's paragraphs without a margin, and the text
+    #: view breaks such lines without starting a paragraph.
+    keep_lines: bool
     #: A link with no scheme, which in a mail can only point into our own app.
     drop_relative_links: bool
     #: Written for a web page, with no plain part beside it. Text with no markup
@@ -50,6 +54,7 @@ POST = Profile(
     media=ALL_MEDIA,
     drop_small_pictures=False,
     flatten_tables=False,
+    keep_lines=False,
     drop_relative_links=False,
     web_post=True,
 )
@@ -65,6 +70,7 @@ NEWSLETTER = Profile(
     media=ALL_MEDIA,
     drop_small_pictures=True,
     flatten_tables=True,
+    keep_lines=False,
     drop_relative_links=False,
     web_post=False,
 )
@@ -80,6 +86,7 @@ LETTER = Profile(
     media=frozenset({"img"}),
     drop_small_pictures=False,
     flatten_tables=True,
+    keep_lines=True,
     drop_relative_links=True,
     web_post=False,
 )

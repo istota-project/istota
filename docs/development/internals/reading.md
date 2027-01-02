@@ -24,7 +24,7 @@ reading.html       # Cleaned and sanitized
 | `NEWSLETTER` | Mail to a list | Takes out unsubscribe links, the publisher's own parts, a heading that repeats the subject, the reader's address and small pictures |
 | `LETTER` | Any other mail | Folds the quoted history at the end, reads quotes and links in plain text, and takes out no sentence and no web link |
 
-For all three, hidden text, tracking pixels and empty blocks go, a link through a redirect leads to its target where the address names it, campaign parameters are dropped, and an emoji sent as a picture becomes the character.
+For all three, hidden text and tracking pixels go, and so do empty blocks, except the blank lines of a letter, a link through a redirect leads to its target where the address names it, campaign parameters are dropped, and an emoji sent as a picture becomes the character.
 
 | Field of `Options` | |
 |---|---|

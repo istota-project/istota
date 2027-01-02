@@ -610,6 +610,37 @@ class TestEmptyBlocks:
         assert out == "<p>if a &lt;script&gt; is b &amp;amp; c</p>"
 
 
+class TestEndTagsLeftOut:
+    @pytest.mark.parametrize("profile", [POST, NEWSLETTER, LETTER])
+    @pytest.mark.parametrize("html, expected", [
+        ("<p>a<p style='display:none'>x<p>b<p>c", "<p>a</p><p>b</p><p>c</p>"),
+        ("<p>a<p hidden>x<div>b</div>", "<p>a</p><div>b</div>"),
+        ("<ul><li>a<li style='display:none'>x<li>b</ul><p>c", "<ul><li>a</li><li>b</li></ul><p>c</p>"),
+        ("<ul><li>a<ul><li>b<li>c</ul><li>d</ul>",
+         "<ul><li>a<ul><li>b</li><li>c</li></ul></li><li>d</li></ul>"),
+        ("<dl><dt hidden>x<dd>a<dt>b</dl>", "<dl><dd>a</dd><dt>b</dt></dl>"),
+        # A link around blocks keeps both.
+        ('<p><a href="https://x.test/a">a<div>b</div></a></p>',
+         '<p><a href="https://x.test/a">a<div>b</div></a></p>'),
+    ])
+    def test_a_hidden_element_does_not_take_what_follows(self, profile, html, expected):
+        cleaned = clean_mail(html, "", own_address="", profile=profile)
+        assert "".join(cleaned.html.split()) == "".join(expected.split())
+
+    def test_a_table(self):
+        out = _html(
+            "<table><thead><tr><th>a<th hidden>x<tbody><tr><td>b<td>c<tr hidden><td>x<tr><td>d<td>e</table>"
+        )
+        assert "x" not in out
+        assert [word for word in "abcde" if word in out] == list("abcde")
+        assert out.count("<tr>") == 3
+
+    def test_many_are_not_deep(self):
+        cleaned = clean_mail("<p>a" * 1000, "", own_address="", profile=LETTER)
+        assert cleaned.was_read
+        assert cleaned.html.count("</p><p>") == 999
+
+
 class TestFallback:
     PLAIN = "One <b>\r\nline\r\n\r\nTwo & more\n\n\n"
     AS_HTML = "<p>One &lt;b&gt;<br>line</p><p>Two &amp; more</p>"
@@ -769,6 +800,39 @@ class TestPost:
         assert _render('<img src="https://x.test/p" width="1" height="1">', profile=POST).html == ""
 
 
+class TestBlankLines:
+    @pytest.mark.parametrize("html, expected", [
+        ('<div dir="ltr">Hi,<div><br></div><div>one</div><div>two</div><div><br></div><div>three</div></div>',
+         '<div dir="ltr">Hi,<div><br></div><div>one</div><div>two</div><div><br></div><div>three</div></div>'),
+        # Several are one, and there is none at an end or beside a list.
+        ("<div><br></div><div>a</div><div><span>&nbsp;</span></div><div><div><br></div></div><div>b</div><div><br></div>",
+         "<div>a</div><div><br></div><div>b</div>"),
+        ("<div>a</div><div><br></div><ul><li>b</li></ul><div><br></div><div>c</div>",
+         "<div>a</div><ul><li>b</li></ul><div>c</div>"),
+        # Outlook's lines are paragraphs, and a blank one says so.
+        ("<p class=MsoNormal>a<o:p></o:p></p><p class=MsoNormal>b</p><p class=MsoNormal><o:p>&nbsp;</o:p></p>"
+         "<p class=MsoNormal>c</p>", "<div>a</div><div>b</div><div><br></div><div>c</div>"),
+        ("<p style='margin:0in 0in .0001pt'>a</p><p style='margin:0'><br></p><p style='margin:0 0 9px'>b</p>",
+         "<div>a</div><p>b</p>"),
+        ("<p class=MsoNormal>a</p><p class=MsoNormal>b</p>", "<p>a</p><p>b</p>"),
+        ("<p>a</p><p><br></p><p>b</p><div></div><div> </div>", "<p>a</p><p>b</p>"),
+    ])
+    def test_a_letter_keeps_them(self, html, expected):
+        assert clean_mail(html, "", own_address="", profile=LETTER).html == expected
+
+    def test_a_newsletter_does_not(self):
+        assert _html("<div>a</div><div><br></div><div>b</div>") == "<div>a</div><div>b</div>"
+
+    def test_none_is_left_above_a_folded_history(self):
+        html = (
+            '<div>Yes<div><br></div></div><br><div class="gmail_quote"><div class="gmail_attr">On Mon, Jill wrote:</div>'
+            '<blockquote class="gmail_quote"><div>a</div><div><br></div><div>b</div></blockquote></div>'
+        )
+        cleaned = clean_mail(html, "", own_address="", profile=LETTER)
+        assert cleaned.html == "<div>Yes</div>"
+        assert cleaned.quoted.endswith("<blockquote><div>a</div><div><br></div><div>b</div></blockquote>")
+
+
 class TestLetter:
     def test_no_link_and_no_sentence_goes(self):
         html = (
@@ -848,7 +912,7 @@ class TestHostileInput:
         # nh3 searches the rest of the text for each of these.
         _filled("& ", head="<p>"), _filled("&nbsp;", head="<p>x"), _filled("<", tail=">"),
         # Nesting, which the parser's tree has no limit on.
-        _filled("<div>"), _filled("<p>x"),
+        _filled("<div>"), _filled("<p>x"), "<p>x" * 49_000, "<div><br></div>" * 24_000 + "x",
         _filled("=" , head="<p a", tail=">x</p>"), _filled(" ", head="<p a", tail=">x</p>"),
         _filled("0", head='<p style="opacity:', tail='!">x</p>'),
         _filled("view-", head='<p><a href="', tail='">x</a></p>'),

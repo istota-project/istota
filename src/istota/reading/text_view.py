@@ -49,13 +49,20 @@ class _View:
     gap: str = ""
     #: The ``<br>`` since the last words. Those at the end of a line show nothing.
     breaks: int = 0
+    #: Lines in ``div`` are one paragraph, up to a blank one.
+    join_lines: bool = False
+    #: The last tag of a ``div``, with no words since. Two that open or close in
+    #: a row are the edge of a group of lines.
+    div_edge: str = ""
+    line_direction: str = ""
     in_video: bool = False
     has_video_link: bool = False
 
 
-def as_text_view(html: str) -> str:
-    """``html`` with only the tags of the text view, for the sanitizer."""
-    view = _View()
+def as_text_view(html: str, *, join_lines: bool = False) -> str:
+    """``html`` with only the tags of the text view, for the sanitizer. With
+    ``join_lines``, ``div`` lines that follow each other are one paragraph."""
+    view = _View(join_lines=join_lines)
     for token in _TOKEN_RE.finditer(html):
         name = token[2]
         if name is None:
@@ -105,7 +112,10 @@ def _add_block(view: _View, name: str, *, is_end: bool, attributes: str) -> None
     if max(was_in, view.tables) > 1:
         view.gap = _BETWEEN_CELLS
         return
-    _end_line(view)
+    if name == "div" and view.join_lines:
+        _end_div_line(view, "close" if is_end else "open")
+    else:
+        _end_line(view)
     if name == "hr":
         view.out.append("<hr>")
         return
@@ -126,6 +136,18 @@ def _add_block(view: _View, name: str, *, is_end: bool, attributes: str) -> None
     view.is_new_item = name == "li" or (view.is_new_item and name not in _KEPT)
 
 
+def _end_div_line(view: _View, edge: str) -> None:
+    """Break the line, or end the paragraph at a blank line and at the edge of a
+    group. A single ``<br>`` at the end of a line shows nothing."""
+    is_edge = view.div_edge == edge
+    if is_edge or view.breaks > 1 or not view.in_line:
+        _end_line(view)
+    else:
+        _end_link(view)
+        view.breaks = 1
+    view.div_edge = edge
+
+
 def _dir(direction: str) -> str:
     return f' dir="{direction}"' if direction else ""
 
@@ -136,12 +158,17 @@ def _add_text(view: _View, text: str) -> None:
         if view.in_line and not view.gap and not view.breaks:
             view.out.append(text)
         return
+    direction = view.blocks[-1][1] if view.blocks else ""
+    if view.in_line and view.breaks and direction != view.line_direction:
+        _end_line(view)
+    view.div_edge = ""
     if not view.in_line and not view.in_pre:
         view.in_line = True
+        view.line_direction = direction
         view.in_paragraph = not view.is_new_item
         view.is_new_item = False
         if view.in_paragraph:
-            view.out.append(f"<p{_dir(view.blocks[-1][1] if view.blocks else '')}>")
+            view.out.append(f"<p{_dir(direction)}>")
     elif view.gap and not is_blank:
         _end_link(view)
         view.out.append(view.gap)
@@ -181,4 +208,5 @@ def _end_line(view: _View) -> None:
     if view.in_paragraph:
         view.out.append("</p>")
     view.in_line = view.in_paragraph = False
+    view.div_edge = ""
     view.gap, view.breaks = "", 0
