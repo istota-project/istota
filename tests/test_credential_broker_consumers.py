@@ -1,4 +1,5 @@
 """Forge consumers use inert placeholders before the TLS boundary."""
+import gzip
 import json
 import os
 import subprocess
@@ -92,6 +93,7 @@ def broker_responder(tmp_path):
             **os.environ, "GIT_PROJECT_ROOT": str(tmp_path), "GIT_HTTP_EXPORT_ALL": "1",
             "PATH_INFO": path, "QUERY_STRING": query, "REQUEST_METHOD": request.method.decode(),
             "CONTENT_TYPE": headers.get(b"content-type", b"").decode(), "CONTENT_LENGTH": str(len(body)),
+            "HTTP_CONTENT_ENCODING": headers.get(b"content-encoding", b"").decode(),
             "REMOTE_USER": "alice",
         })
         header_block, payload = result.stdout.split(b"\r\n\r\n", 1)
@@ -184,6 +186,37 @@ def test_real_git_clone_through_broker(forge_clients):
     assert (temp / "clone/.git/HEAD").is_file()
     assert any(request.target.endswith(b"/git-upload-pack") for request, _ in received)
     assert b"fixture-forge-password" not in result.stdout + result.stderr
+
+
+def _add_tagged_commits(repository, names):
+    """One commit for each tag: git asks for each of them in 50 bytes."""
+    stream = "".join(
+        f"commit refs/tags/{name}\ncommitter Alice <alice@example.com> 1700000000 +0000\n"
+        f"data {len(name)}\n{name}\n" for name in names)
+    subprocess.run(["git", "--git-dir", str(repository), "fast-import", "--quiet"],
+                   input=stream.encode(), check=True, capture_output=True)
+
+
+@pytest.mark.parametrize("broker", ["forge.example.test"], indirect=True)
+def test_real_git_clones_and_fetches_with_a_request_it_compresses(broker, forge_clients, tmp_path):
+    env, temp, host, received = forge_clients
+    broker[0].security.credential_broker.scan_max_bytes = 1 << 20
+    clone = temp / "clone.git"
+
+    def run(*args, tags):
+        received.clear()
+        result = subprocess.run(["git", *args], env=env, capture_output=True, timeout=20)
+        assert result.returncode == 0, result.stderr.decode()
+        asked = [(dict(request.headers).get(b"content-encoding"), body) for request, body in received
+                 if request.target.endswith(b"/git-upload-pack")]
+        assert any(encoding == b"gzip" and len(gzip.decompress(body)) > 1024 for encoding, body in asked)
+        listed = subprocess.run(["git", "--git-dir", str(clone), "tag"], capture_output=True, check=True)
+        assert len(listed.stdout.split()) == tags
+
+    _add_tagged_commits(tmp_path / "upstream.git", [f"v1.{n}" for n in range(30)])
+    run("clone", "--bare", "https://" + host + "/upstream.git", str(clone), tags=30)
+    _add_tagged_commits(tmp_path / "upstream.git", [f"v2.{n}" for n in range(30)])
+    run("--git-dir", str(clone), "fetch", "--tags", "origin", tags=60)
 
 
 @pytest.mark.parametrize("broker", ["forge.example.test"], indirect=True)
