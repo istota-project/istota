@@ -833,6 +833,16 @@ class TestBlankLines:
         assert cleaned.quoted.endswith("<blockquote><div>a</div><div><br></div><div>b</div></blockquote>")
 
 
+@pytest.mark.parametrize("profile", [NEWSLETTER, LETTER])
+def test_a_mails_link_into_our_own_app_keeps_its_words_alone(profile):
+    html = (
+        '<p><a href="/settings">one</a> <a href="#">two</a> <a href="a.html">three</a> '
+        '<a href="//x.test/a">four</a> <a href="#note-1">5</a></p>'
+    )
+    assert _render(html, profile=profile).html == (
+        '<p>one two three <a href="//x.test/a">four</a> <a href="#note-1">5</a></p>')
+
+
 class TestLetter:
     def test_no_link_and_no_sentence_goes(self):
         html = (
@@ -842,10 +852,6 @@ class TestLetter:
         letter = _render(html, profile=LETTER, subject="Low tide")
         assert letter.html == html
         assert letter.web_url == "https://x.test/1"
-
-    def test_a_link_into_our_own_app_keeps_its_words_alone(self):
-        html = '<p><a href="/settings">one</a> <a href="#a">two</a> <a href="//x.test/a">three</a></p>'
-        assert _render(html, profile=LETTER).html == '<p>one two <a href="//x.test/a">three</a></p>'
 
     def test_img_is_the_only_media(self):
         html = (

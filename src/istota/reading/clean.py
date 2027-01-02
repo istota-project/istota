@@ -873,7 +873,8 @@ def _write_link(tag: Tag, writer: _Writer, around: _Around) -> _Found:
     return found
 
 
-_SCHEME_OR_HOST_RE = re.compile(r"[a-z][a-z0-9+.-]*:|//", re.IGNORECASE)
+# Or a place in the text itself, by which the web UI pairs a footnote.
+_OUTSIDE_OUR_APP_RE = re.compile(r"[a-z][a-z0-9+.-]*:|//|#.", re.IGNORECASE)
 
 
 def _link_target(href: str, profile: Profile, address: str) -> str | None:
@@ -885,7 +886,7 @@ def _link_target(href: str, profile: Profile, address: str) -> str | None:
     href = _clean_url(href, profile, address)
     if profile.drop_list_chrome and NOISE_URL_RE.search(href):
         return None
-    if profile.drop_relative_links and not _SCHEME_OR_HOST_RE.match(href):
+    if profile.drop_relative_links and not _OUTSIDE_OUR_APP_RE.match(href):
         return ""
     if address and href.lower().startswith("mailto:") and _address_re(address).search(href):
         return ""

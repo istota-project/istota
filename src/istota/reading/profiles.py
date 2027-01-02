@@ -35,7 +35,8 @@ class Profile:
     #: of ``div`` lines or of Outlook's paragraphs without a margin, and the text
     #: view breaks such lines without starting a paragraph.
     keep_lines: bool
-    #: A link with no scheme, which in a mail can only point into our own app.
+    #: A link with no site, which in a mail can only point into our own app. Its
+    #: words stay.
     drop_relative_links: bool
     #: Written for a web page, with no plain part beside it. Text with no markup
     #: is split into paragraphs, a picture may have a ``srcset`` alone, and a
@@ -71,7 +72,7 @@ NEWSLETTER = Profile(
     drop_small_pictures=True,
     flatten_tables=True,
     keep_lines=False,
-    drop_relative_links=False,
+    drop_relative_links=True,
     web_post=False,
 )
 
