@@ -608,13 +608,14 @@ def mail_note_title(row: "NotificationRow") -> str | None:
 
 def write_mail_failed(
     conn: "sqlite3.Connection", account_id: str, *, task_id: int, label: str, body: str,
+    push: bool = True,
 ) -> "RaiseResult | None":
     """A mail to an account nobody reads whose turn failed for good. Pushed like
     the note it stands in for."""
     return _common.pushing_only(write(
         conn, account_id, dedup_key=mail_failed_key(task_id),
         title=f"Mail to {label} was not answered", body=body,
-        params={"alert_type": "mail_failed", "task_id": task_id},
+        params={"alert_type": "mail_failed", "task_id": task_id}, push=push,
     ), PRIVATE_NOTE_POINTER)
 
 

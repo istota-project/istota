@@ -1024,6 +1024,7 @@ class SchedulerConfig:
     email_stranger_thread_answers: int = 6  # answers on a stranger's thread before a person has to step in
     email_trusted_thread_answers: int = 20  # …and on a thread a trusted sender writes on
     email_stranger_classifier_daily_limit: int = 200  # first mails the classifier reads per account per day; past it they are left for a person
+    email_passed_on_hourly_limit: int = 10  # notes per hour about mail that an account nobody reads left for a person; past it one says that more wait
     email_sender_flag_hold_threshold: int = 3  # counted injection flags that hold an address's mail; 0 or less turns holding off, flags are still recorded
     email_sender_flag_window_days: int = 90  # age past which a flag stops counting and is pruned; 0 or less means flags never age
     # Which queue inbound mail lands on. Background by default: email is the one

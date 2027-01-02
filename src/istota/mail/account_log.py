@@ -115,6 +115,24 @@ def queue_turn(
     _queue_if_kept(conn, config, task.user_id, write)
 
 
+def queue_passed_on(
+    conn: sqlite3.Connection, config: Config, account_id: str, *, mail_key: str, sender: str,
+    subject: str, why: str,
+) -> None:
+    """Owe the entry for a mail left for a person. ``mail_key`` is its place in the
+    mailbox, since a ledger number is given out again."""
+    _queue_if_kept(conn, config, account_id, lambda: queue(
+        conn, account_id, entry_key=f"passed-on:{mail_key}", task_id=None, sender=sender,
+        subject=subject, outcome=f"Not answered: passed on, {why}."))
+
+
+def has_passed_on(conn: sqlite3.Connection, account_id: str, mail_key: str) -> bool:
+    return conn.execute(
+        "SELECT 1 FROM mail_log_entries WHERE account_id = ? AND entry_key = ?",
+        (account_id, f"passed-on:{mail_key}"),
+    ).fetchone() is not None
+
+
 def queue_settled_draft(
     conn: sqlite3.Connection, config: Config | None, account_id: str, draft_id: int, *,
     state: Literal["sent", "discarded", "dismissed"], actor: str | None, by: str,

@@ -98,7 +98,7 @@ Several addresses, such as one for each product, can forward to the same account
 
 - They answer the sender through the bot: "tell them Friday is fine", written in the chat that has the note. The bot writes the mail and sends it at once, and the sent text appears in the chat. If it is not clear which mail they mean, the bot asks.
 - They approve or decline a question, and send or discard a held reply, under the bell. The first answer counts for all, and Istota records who gave it.
-- They get the mail that the bot did not answer: what a person should decide as one item, and once a day a list of all of it, with the reasons. Each mail has a number, and "answer mail 123" in a chat with the bot has it answered. That works until the mailbox deletes the mail, 7 days after it came if you have not changed `email_retention_days`.
+- They get the mail that the bot did not answer: a note for each one that needs a person, and once a day a list of all of it, with the reasons. After 10 notes in an hour, one more says that there are others. Each mail has a number, and "answer mail 123" in a chat with the bot has it answered. That works until the mailbox deletes the mail, 7 days after it came if you have not changed `email_retention_days`.
 - On a thread where the bot has answered 6 times, it waits for one of them. It goes on once somebody says what to tell the sender, sends a held reply or has the waiting mail answered.
 - They cannot stop or repeat a task, change the account's settings, or open its rooms and files. If someone has to, give the account a login under Edit settings.
 - A note stays in their list until one of them dismisses it, which takes it away for all, or for 14 days.

@@ -890,6 +890,9 @@ email_stranger_thread_answers = 6
 email_trusted_thread_answers = 20
 # First mails the small model reads in a day.
 email_stranger_classifier_daily_limit = 200
+# Notes in an hour, each with an alert, about mail that an account nobody reads
+# passed on to its people. After that one note says that more are waiting.
+email_passed_on_hourly_limit = 10
 # Mail flagged as a suspected prompt injection, per user and address. At the
 # threshold the address's mail is held for the user's approval before any model
 # sees it. 0 or less turns holding off; flags are still recorded.

@@ -192,7 +192,7 @@ Mail that the bot does not answer is either filed or passed on:
 | Alert | None, but for one when first mail goes over the hourly or the daily limit | One when the item opens, not one for each mail |
 | Who sees it | The user. For an [account nobody reads](#accounts-nobody-reads), its people | The same |
 
-Both stay in the mailbox and start no task.
+Both stay in the mailbox and start no task. For an account nobody reads, each mail that is passed on is also [a note of its own](#what-its-people-get), with an alert.
 
 ### First mail from a stranger
 
@@ -205,9 +205,11 @@ In this order, and the first that applies decides:
 | [The sender is not proved](#which-senders-count-as-proved) | Passed on |
 | More than `email_stranger_hourly_limit` (10) or `email_stranger_daily_limit` (30) first mails were answered | Filed |
 | The sender has had `email_stranger_sender_daily_limit` (10) mails answered in a day | Filed |
-| A small model, without tools, reads the mail's headers and first 3,000 characters | Answered, filed (advertising, receipts, notifications) or passed on (complaints, legal matters, anything unclear) |
+| A small model, without tools, reads the mail's headers and first 3,000 characters | Answered, filed (advertising, receipts, notifications) or passed on (complaints, legal matters, anything unclear). An [account nobody reads](#accounts-nobody-reads) works on those too, see below |
 
 If the model cannot be reached or gives no clear answer, the mail is passed on. After two such mails in a row, the rest of the first mail found at the same time is passed on without asking. It reads at most `email_stranger_classifier_daily_limit` (200) mails a day for one account, and those after that are passed on. `stranger_classifier = false` leaves it out.
+
+Nobody waits for the mail of an account nobody reads, so what the model finds to be for a person starts a task there as well. The bot is told that the mail was sorted that way. It answers as far as the account's `USER.md` covers it, and otherwise says in its note what is needed. That note is never one of the quiet ones.
 
 ### Later mail
 
@@ -412,11 +414,15 @@ Which mail waits, the limits, the quiet list and flags are the same as for any a
 |---|---|---|
 | A note for every mail the bot dealt with: who wrote, what happened, and the start of the mail | Yes | For a person, in their private chat. For a group, in the room the admin chose, if there is one |
 | Mail the bot found nothing to do for | Yes, not counted | |
-| Mail that was not answered because the run failed or was cut off by a restart | Yes, with sender, subject and reason | |
+| Mail that was not answered because the run failed or was cut off by a restart | Yes, with sender, subject and reason | The same note, in the same place |
 | Held replies, questions, held mail and other alerts | Yes | |
-| Mail that was [passed on or filed](#answering-people-the-user-does-not-know) without an answer | Yes | |
+| Mail that was [passed on](#answering-people-the-user-does-not-know) without an answer | Yes, in one item for all of it | A note for each, with sender, subject, reason, the start of the mail and its number |
+| First mail over the hourly or the daily limit | Yes, once for each hour or day | One note, with how many wait |
+| Mail that was [filed](#answering-people-the-user-does-not-know) | In the daily list | |
 
 For all but the mail that needed nothing, each person gets an alert by [their own settings](../delivery-routing.md), with the account's name in front. It says what kind of thing it is and to look under the bell, without the mail's text. How items of another account look and close is in [Notifications](../notifications.md#items-of-another-account).
+
+There are at most `email_passed_on_hourly_limit` (10) notes about passed-on mail in an hour for one account, and one more that says there are others. The rest is under the bell and in the daily list, or ask the bot which mail was not answered. In a note about mail without an answer, web chat shows the sender's text as it was written, and links and formatting in it do nothing. WhatsApp makes a web address in it a link.
 
 The room has to be one that the group owns. A Talk or WhatsApp room that a group runs does not count, nor one the group is only linked to. When the room is archived, or the bot is switched off in it, the notes are under the bell only. A question about the note, asked as a reply to it, gets the mail as text somebody else wrote.
 
@@ -433,6 +439,8 @@ In the chat that has the note, any of its people can say what to tell the sender
 | Afterwards | The sent text is posted in the chat, and the mail log says who answered |
 | Where | Web, Talk and WhatsApp. Not by SMS, and not from the bell |
 
+This works for mail the bot worked on, a failed run included. Passed-on mail has no such run: say "answer mail 123" with the number in its note.
+
 An earlier reply that still waits for approval stays there. Discard it, or the sender gets both.
 
 An answer to held mail or to a held reply [clears people for the thread](#people-cleared-for-a-thread) as the account's own answer would, and can be revoked in the same way.
@@ -446,8 +454,9 @@ Istota keeps one file a month in the account's folder in the workspace, `mail-lo
 | Each mail the bot dealt with | Time, task, sender, subject, outcome, the bot's note, and the reply that was sent |
 | A reply that waits | "Reply held for approval", without the text. When it is sent, discarded or dismissed, a second entry says by whom, with the text unless it was discarded |
 | A run that failed | "Not answered: the run failed." |
+| Mail that was passed on | "Not answered: passed on", with the reason |
 
-Not logged: mail that was stored without a task, such as an [automatic reply](#automatic-replies), held mail that was declined or timed out, and a run that somebody stopped. An entry that cannot be written is tried again for 90 days. Istota never deletes the files.
+Not logged: other mail that was stored without a task, such as filed mail or an [automatic reply](#automatic-replies), held mail that was declined or timed out, and a run that somebody stopped. An entry that cannot be written is tried again for 90 days. Istota never deletes the files.
 
 A mail without a Message-ID has no thread, so the bot normally cannot reply to it. The note and the log say so, with the mail and what the bot made of it.
 
