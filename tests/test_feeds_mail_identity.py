@@ -10,6 +10,7 @@ from istota.feeds.mail.identity import (
     SKIP_AUTH,
     SKIP_TRANSACTIONAL,
     Identity,
+    is_confirmation,
     mail_identity,
     skip_reason,
 )
@@ -196,3 +197,38 @@ class TestSkipReason:
 
     def test_no_subject(self):
         assert skip_reason({}) is None
+
+
+class TestConfirmations:
+    @pytest.mark.parametrize("subject", [
+        "Confirm your subscription",
+        "Please confirm your subscription to Harbour Notes",
+        "please, confirm your Harbour Notes subscription",
+        "Re: [Harbour] Confirm your subscription",
+        "Verify your email",
+        "Verify your e-mail address",
+        "Confirm your new email address",
+        "Activate your registration",
+        "Complete your sign-up",
+        "Complete your Harbour Notes sign up",
+    ])
+    @pytest.mark.parametrize("list_id", ["", "Harbour Notes <harbour.example.com>"])
+    def test_a_mail_that_asks_for_a_click(self, subject, list_id):
+        assert is_confirmation(_headers(subject=subject, list_id=list_id))
+
+    @pytest.mark.parametrize("subject", [
+        "Confirm nothing",
+        "Your subscription, explained",
+        "How to confirm your subscription",
+        "Confirm your sign-in",
+        "Confirm your seat at the harbour dinner",
+        "Complete your collection of tide tables with a subscription",
+        "Activate your inner emailer",
+        "Confirmed: your subscription",
+        "",
+    ])
+    def test_any_other_is_an_issue(self, subject):
+        assert not is_confirmation(_headers(subject=subject))
+
+    def test_no_subject(self):
+        assert not is_confirmation({})

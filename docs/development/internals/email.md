@@ -24,8 +24,9 @@ Tasks are created inside the poll's own transaction, together with the ledger ro
 | `auto_reply` | An automatic reply. No task and no question. `thread_id` is set when it is a message in a thread's room |
 | `shared` | Sent to the shared address. No task, and every user can read it |
 | `discarded` | No user found |
-| `alias` | Sent to a live alias: stored, or only counted when its purpose is `discard` |
-| `alias_throttled`, `alias_revoked`, `alias_off`, `alias_orphaned` | Sent to an alias and not stored: over its hourly cap, revoked, catch-all mode is off, or its user is gone |
+| `alias` | Sent to a live alias: stored, queued for the user's feeds or held when its purpose is `feed`, or only counted when it is `discard` |
+| `alias_throttled`, `alias_revoked`, `alias_off`, `alias_orphaned` | Sent to an alias and not stored: over its hourly cap or with a full feeds queue, revoked, catch-all mode is off, or its user is gone |
+| `alias_feed_unavailable` | Sent to an alias for feeds whose source is gone, or whose user has Feeds off. Not stored |
 | `alias_unknown` | Sent to an address at the bot's domain that is nobody's, or to an alias that is not in use yet |
 | `reserved` | Sent to an address the mail server keeps for itself |
 | `own_domain` | From a sender at the bot's domain |

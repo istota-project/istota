@@ -167,6 +167,14 @@ def get_source(conn: sqlite3.Connection, source_id: int) -> SourceRecord | None:
     return _row_to_source(row) if row else None
 
 
+def find_alias_source(conn: sqlite3.Connection, token: str) -> SourceRecord | None:
+    """The address source with this token (``alias_mail``)."""
+    row = conn.execute(
+        "SELECT * FROM feed_sources WHERE provider = 'alias' AND label_id = ?", (token,),
+    ).fetchone()
+    return _row_to_source(row) if row else None
+
+
 def find_source(conn: sqlite3.Connection, url: str) -> SourceRecord | None:
     """The source a URL names. ``gmail:<label>`` is found as it was added, or as
     Gmail calls the label since. ``None`` also for a URL that names nothing."""
@@ -484,6 +492,12 @@ def _queue(
         """,
         (source_id, message_id, feeds_db._utc_iso(now), payload, source_id, guid),
     ).rowcount
+
+
+def count_queued(conn: sqlite3.Connection, source_id: int) -> int:
+    return conn.execute(
+        "SELECT COUNT(*) FROM feed_source_queue WHERE source_id = ?", (source_id,),
+    ).fetchone()[0]
 
 
 def queued_payload(conn: sqlite3.Connection, source_id: int, message_id: str) -> bytes | None:

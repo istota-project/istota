@@ -224,6 +224,10 @@ class Email:
     delivered_to: tuple[tuple[str, str], ...] = ()
     # Where the sender asks for answers, when the mail says so; addresses only.
     reply_to: tuple[str, ...] = ()
+    # Which mailing list sent it, and where its posts go; None for Gmail, whose
+    # reader has all headers. For the feeds, and never in JSON output.
+    list_id: str | None = None
+    list_post: str | None = None
 
     @property
     def authentication_results_headers(self) -> tuple[str, ...]:
@@ -440,6 +444,18 @@ def _decoded_header_str(msg, name: str) -> str | None:
     # single line; `email_ownership.parse_message_ids` does the tokenizing, by
     # the msg-id grammar rather than by whitespace.
     return " ".join(decoded.split())
+
+
+def _header_words(msg, name: str) -> str | None:
+    """A header that may hold words, decoded and on one line. Never raises."""
+    value = _header_str(msg, name)
+    if not value:
+        return None
+    try:
+        value = str(make_header(decode_header(value)))
+    except Exception as e:  # noqa: BLE001 — a header must not cost us the mail
+        logger.debug("header %s could not be decoded: %s", name, type(e).__name__)
+    return " ".join(value.split())
 
 
 def _snippet_from_msg(msg, limit: int = 200) -> str:
@@ -816,6 +832,8 @@ def _msg_to_email(
         uidvalidity=uidvalidity,
         delivered_to=_delivered_to(msg, recipient_headers),
         reply_to=tuple(getattr(msg, "reply_to", None) or ()),
+        list_id=_header_words(msg, "list-id"),
+        list_post=_header_words(msg, "list-post"),
     )
 
 

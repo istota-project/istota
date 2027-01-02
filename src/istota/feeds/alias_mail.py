@@ -14,32 +14,56 @@ without a source.
 
 The poller is the last to see such a message, so the queue row in ``feeds.db``
 carries it: zlib-compressed JSON, written with :func:`pack` and read by the
-feeds poll (``providers/alias.py``) with :func:`unpack`.
+feeds poll (``providers/alias.py``) with :func:`unpack`. :func:`receive` commits
+that row before the poller commits its own, so a failure in between has the
+message received again, and its key makes one post of the two.
 """
 
 from __future__ import annotations
 
 import json
+import logging
+import re
 import secrets
 import sqlite3
 import zlib
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
 from dataclasses import asdict, dataclass, fields, replace
+from datetime import datetime, timezone
+from typing import TYPE_CHECKING
 
 from istota import db
 from istota.config import Config
 from istota.feeds import db as feeds_db
 from istota.feeds import sources
-from istota.feeds._loader import resolve_for_user
+from istota.feeds._loader import UserNotFoundError, resolve_for_user
 from istota.feeds._migrate import ensure_initialised
+from istota.feeds.mail.identity import is_confirmation, skip_reason
 from istota.feeds.models import ALIAS_SOURCE_SCHEME, SourceRecord
-from istota.feeds.providers.mail_items import MAX_BODY_CHARS
+from istota.feeds.providers.mail_items import MAX_BODY_CHARS, message_key, transaction
+from istota.lib.html_clean import drop_comments, drop_raw_text_elements
 from istota.lib.sqlite_util import connect_read_only
 from istota.mail import aliases
 from istota.mail.aliases import Alias, AliasRefused
+from istota.mail.marks import is_auth_mail
+
+if TYPE_CHECKING:
+    from istota.skills.email import Email
+
+logger = logging.getLogger("istota.feeds.alias")
 
 _VERSION = 1
+
+MAX_QUEUED_PER_ALIAS = 500
+
+# The mail poller waits for a locked ``feeds.db`` this long, and everybody's mail
+# waits with it. The message is tried again at the next poll.
+BUSY_TIMEOUT_MS = 5_000
+
+# What :func:`held_text` converts, styles not counted. The poller waits for it:
+# deeply nested HTML of this size takes a second, and twice the size four times that.
+MAX_HELD_HTML_CHARS = 64 * 1024
 
 
 @dataclass(frozen=True)
@@ -79,6 +103,120 @@ def unpack(payload: bytes | None) -> AliasMail:
     if not all(isinstance(value, str) for value in values.values()):
         raise ValueError("not a queued message")
     return AliasMail(**values)
+
+
+# -- arrival ------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Received:
+    """What became of a message, and what the poller has to do about it.
+
+    ``outcome`` is ``queued``, ``held`` (the poller files it for the user),
+    ``dropped``, ``full`` or ``unavailable``. ``reason`` says why it was held or
+    dropped: ``confirmation``, ``auth``, ``transactional`` or ``own_auth``.
+    """
+
+    outcome: str
+    reason: str | None = None
+    source: SourceRecord | None = None  # None when unavailable
+
+
+def receive(
+    config: Config, conn: sqlite3.Connection, alias: Alias, email: Email, *, now: datetime,
+) -> Received:
+    """Queue a message to a live address for the feeds poll, or say why not.
+
+    ``conn`` is the framework database, which is only read. Raises on a database
+    error, with nothing stored: the message is to be received again.
+    """
+    try:
+        ctx = resolve_for_user(alias.user_id, config, conn=conn)
+    except UserNotFoundError:
+        return Received("unavailable")
+    if not ctx.db_path.exists():
+        return Received("unavailable")
+    feeds_db.init_db(ctx.db_path, busy_timeout_ms=BUSY_TIMEOUT_MS)
+    with feeds_db.connect(ctx.db_path, busy_timeout_ms=BUSY_TIMEOUT_MS) as feeds:
+        source = sources.find_alias_source(feeds, alias.feed_ref or "")
+        if source is None:
+            return Received("unavailable")
+        # Before anything is stored, and whatever the source's settings say.
+        if is_auth_mail(conn, email):
+            return Received("dropped", "own_auth", source)
+        headers = {"subject": [email.subject], "list-id": [email.list_id or ""]}
+        if is_confirmation(headers):
+            return Received("held", "confirmation", source)
+        reason = skip_reason(
+            headers, skip_auth=source.skip_auth, skip_transactional=source.skip_transactional,
+        )
+        if reason:
+            return Received("held", reason, source)
+        return _queue(feeds, source, alias, email, now=now)
+
+
+def _queue(
+    feeds: sqlite3.Connection, source: SourceRecord, alias: Alias, email: Email, *, now: datetime,
+) -> Received:
+    payload = pack(AliasMail(
+        address=alias.alias,
+        received_at=now.astimezone(timezone.utc).isoformat(),
+        from_name=email.display_names.get(email.sender.lower(), ""),
+        from_address=email.sender,
+        subject=email.subject,
+        list_id=email.list_id or "",
+        list_post=email.list_post or "",
+        html=email.body_html,
+        text=email.body_text,
+    ))
+    key = message_key(email.message_id or "", email.date, email.subject)
+    with transaction(feeds):
+        if sources.get_source(feeds, source.id) is None:
+            return Received("unavailable")
+        # Counted after the insert, so that one queued or read before is not "full".
+        added = sources.queue_mail(feeds, source.id, key, payload, now=now)
+        if added and sources.count_queued(feeds, source.id) > MAX_QUEUED_PER_ALIAS:
+            sources.take_queued(feeds, source.id, key)
+            return Received("full", source=source)
+    return Received("queued", source=source)
+
+
+_LINK_RE = re.compile(r"https?://", re.IGNORECASE)
+
+
+def held_text(email: Email) -> str:
+    """A held message for a person to read, with its links exactly as sent."""
+    if _LINK_RE.search(email.body_text):
+        return email.body_text
+    html = drop_raw_text_elements(drop_comments(email.body_html), keep_unclosed=True)
+    if not html.strip() or len(html) > MAX_HELD_HTML_CHARS:
+        return email.body
+    return aliases.html_as_markdown(html) or email.body
+
+
+# Which of the source's counts a message goes to that became no post.
+_COUNTED_AS = {"auth": "auth", "own_auth": "auth", "transactional": "transactional"}
+
+
+def count_left_out(config: Config, user_id: str, received: Received) -> None:
+    """Add a message that is no post to its source's counts. Never raises.
+
+    For after the poller's commit: before it, a message received twice would be
+    counted twice.
+    """
+    counted_as = _COUNTED_AS.get(received.reason or "")
+    if received.source is None or counted_as is None:
+        return
+    try:
+        path = config.module_db_path(user_id, "feeds")
+        with feeds_db.connect(path, busy_timeout_ms=BUSY_TIMEOUT_MS) as feeds:
+            sources.count_skipped(feeds, received.source.id, counted_as)
+            feeds.commit()
+    except (sqlite3.Error, OSError) as e:
+        logger.warning(
+            "feeds: source_id=%s a held message was not counted: %s",
+            received.source.id, type(e).__name__,
+        )
 
 
 # -- making, replacing and removing -------------------------------------------

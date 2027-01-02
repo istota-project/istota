@@ -148,8 +148,11 @@ class TestNoLinkButAnAliassOwn:
             [item], _ = store.list_open(config, conn, "alice")
         return item
 
-    def test_alias_mail_links_to_the_alias_by_its_id(self, config):
-        item = self._shown(config, task_alert.alias_mail_key("shop", 3), {"alias_id": 7, "message_id": 3})
+    @pytest.mark.parametrize("key", [
+        task_alert.alias_mail_key("shop", 3), task_alert.feed_mail_key("0123456789abcdef"),
+    ])
+    def test_alias_mail_links_to_the_alias_by_its_id(self, config, key):
+        item = self._shown(config, key, {"alias_id": 7, "message_id": 3})
         assert (item.link, item.actions) == ("/settings/email/open/7", ())
         assert item.status_note == task_alert.LINKED_STATUS_NOTE
         assert sources.is_safe_path(item.link)
@@ -856,11 +859,12 @@ class TestKeysAreBounded:
             task_alert.dmarc_key(hostile),
             task_alert.undelivered_key(hostile),
             task_alert.alias_mail_key(hostile, 7),
+            task_alert.feed_mail_key(hostile),
         ]
         for key in keys:
             prefix, _, rest = key.partition(":")
             assert prefix in (
-                "task", "throttle", "expired", "dmarc", "undelivered", "alias-mail",
+                "task", "throttle", "expired", "dmarc", "undelivered", "alias-mail", "alias-held",
             )
             assert len(key) < 100
             assert "\n" not in key and "/" not in key

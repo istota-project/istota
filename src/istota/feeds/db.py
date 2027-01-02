@@ -796,7 +796,7 @@ _MIGRATIONS: list[tuple[int, Callable[[sqlite3.Connection], None]]] = [
 ]
 
 
-def init_db(db_path: Path) -> None:
+def init_db(db_path: Path, *, busy_timeout_ms: int = 30_000) -> None:
     """Create / migrate the SQLite schema for the feeds DB.
 
     Idempotent. A database already at ``SCHEMA_VERSION`` is only read.
@@ -807,7 +807,7 @@ def init_db(db_path: Path) -> None:
     if sqlite_util.schema_is_current(db_path, SCHEMA_VERSION):
         return
     db_path.parent.mkdir(parents=True, exist_ok=True)
-    with connect(db_path) as conn:
+    with connect(db_path, busy_timeout_ms=busy_timeout_ms) as conn:
         # WAL: this DB now lives on LOCAL disk (Config.module_db_path, off the
         # rclone FUSE mount), so WAL's mmap'd -shm is safe again — the SIGBUS
         # that forced DELETE mode (ISSUE-157) was a FUSE-mount artifact. WAL

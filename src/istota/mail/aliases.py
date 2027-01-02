@@ -459,8 +459,9 @@ def file_message(
     ).fetchone()[0]
     # Rows over the store's size are deleted, so a rate above it is never counted.
     if recent >= min(settings.max_filed_per_alias_per_hour, settings.max_filed_per_alias):
-        logger.info("Mail from %r to alias %s is over its hourly cap and was not filed",
-                    sender[:_HEADER_MAX_CHARS], alias.alias)
+        if alias.purpose != "feed":  # no log names who writes to the user's feeds
+            logger.info("Mail from %r to alias %s is over its hourly cap and was not filed",
+                        sender[:_HEADER_MAX_CHARS], alias.alias)
         return None
 
     address = _storable(parseaddr(sender)[1] or sender)[:_HEADER_MAX_CHARS]
@@ -521,11 +522,16 @@ def message_text(body: str) -> str:
     """
     if not (_PAGE_START.match(body) and _PAGE_MARK.search(body)):
         return body
+    return _LINK.sub(lambda m: f"{m.group(1)} ({m.group(2)})", html_as_markdown(body))
+
+
+def html_as_markdown(html: str) -> str:
+    """A mail's HTML as markdown, every link exactly as it was sent: one that
+    confirms something may count the click on its redirect."""
     from istota.briefings.sources._html import html_to_markdown
 
     # Under another name, as the converter searches the whole body once for each `<img`.
-    text = html_to_markdown(re.sub(r"<(?=/?img)", "<x-", body, flags=re.I), max_links=0, curate=False)
-    return _LINK.sub(lambda m: f"{m.group(1)} ({m.group(2)})", text)
+    return html_to_markdown(re.sub(r"<(?=/?img)", "<x-", html, flags=re.I), max_links=0, curate=False)
 
 
 def get_message(conn: sqlite3.Connection, user_id: str, message_id: int) -> AliasMessage | None:

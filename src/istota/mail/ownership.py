@@ -78,7 +78,7 @@ TO_CC = "to_cc"
 #: row keeps it private once the alias, or catch-all mode, is gone.
 PRIVATE_ROUTES = frozenset({
     "alias", "alias_unknown", "alias_revoked", "alias_orphaned", "alias_off",
-    "alias_throttled", "reserved", "own_domain", "probe",
+    "alias_throttled", "alias_feed_unavailable", "reserved", "own_domain", "probe",
 })
 #: `processed_emails.routing_method` of mail filed as everybody's.
 SHARED_ROUTE = "shared"
