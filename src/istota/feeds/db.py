@@ -44,7 +44,7 @@ logger = logging.getLogger(__name__)
 
 # Raise this with every schema change: a database already at it skips the
 # schema pass, SCHEMA_SQL included.
-SCHEMA_VERSION = 14
+SCHEMA_VERSION = 15
 
 
 _FTS_STATEMENTS = (
@@ -77,8 +77,10 @@ _SOURCE_STATEMENTS = (
     """CREATE TABLE IF NOT EXISTS feed_sources (
         id INTEGER PRIMARY KEY,
         -- gmail:<label name as added>. A rename in Gmail changes label_name only.
+        -- alias:<name>, for which a rename changes both.
         url TEXT NOT NULL UNIQUE,
         provider TEXT NOT NULL,
+        -- Gmail's id for the label, or the token an address is found by.
         label_id TEXT,
         label_name TEXT NOT NULL,
         mailbox TEXT,
@@ -121,6 +123,8 @@ _SOURCE_STATEMENTS = (
         message_id TEXT NOT NULL,
         queued_at TEXT NOT NULL,
         attempts INTEGER NOT NULL DEFAULT 0,
+        -- The message, where the id is not enough to fetch it (feeds/alias_mail.py).
+        payload BLOB,
         PRIMARY KEY (source_id, message_id)
     )""",
     """CREATE INDEX IF NOT EXISTS idx_feeds_source
@@ -769,6 +773,11 @@ def _migrate_v13_to_v14(conn: sqlite3.Connection) -> None:
     })
 
 
+def _migrate_v14_to_v15(conn: sqlite3.Connection) -> None:
+    """Let a queued message carry its content. NULL for Gmail, which has it still."""
+    sqlite_util.add_columns(conn, "feed_source_queue", {"payload": "BLOB"})
+
+
 _MIGRATIONS: list[tuple[int, Callable[[sqlite3.Connection], None]]] = [
     (2, _migrate_v1_to_v2),
     (3, _migrate_v2_to_v3),
@@ -783,6 +792,7 @@ _MIGRATIONS: list[tuple[int, Callable[[sqlite3.Connection], None]]] = [
     (12, _migrate_v11_to_v12),
     (13, _migrate_v12_to_v13),
     (14, _migrate_v13_to_v14),
+    (15, _migrate_v14_to_v15),
 ]
 
 
@@ -1114,13 +1124,11 @@ def has_due_feeds(conn: sqlite3.Connection, now: datetime | None = None) -> bool
     would return anything.
 
     The scheduler asks this before it queues a ``run-scheduled`` task, so a
-    tick with nothing due costs one read rather than a task (#933). A source
-    with messages still queued is due already, unless it is waiting out an
-    error, so the queue is not asked.
+    tick with nothing due costs one read rather than a task (#933).
     """
     now = now or datetime.now(timezone.utc)
     feeds_where, feeds_params = _due_for_poll_where(now)
-    sources_where, sources_params = due_and_unclaimed_where(now)
+    sources_where, sources_params = due_sources_where(now)
     row = conn.execute(
         f"SELECT EXISTS (SELECT 1 FROM feeds WHERE {feeds_where}) "
         f"OR EXISTS (SELECT 1 FROM feed_sources WHERE {sources_where})",
@@ -1134,6 +1142,22 @@ def _due_for_poll_where(now: datetime | None) -> tuple[str, tuple[str, str]]:
     which is what gets polled for those."""
     where, params = due_and_unclaimed_where(now)
     return f"{where} AND source_id IS NULL", params
+
+
+def due_sources_where(now: datetime | None) -> tuple[str, tuple[str, str]]:
+    """Which rows of ``feed_sources`` a poll may take: due and unclaimed.
+
+    An address has to have mail queued too. Its mail is brought to it, so there
+    is nothing to look for, and every user with one would otherwise cost a task
+    at each tick. Any other source is looked at when its time has come, queue or
+    not: one with messages left was made due by the poll that left them.
+    """
+    where, params = due_and_unclaimed_where(now)
+    return (
+        f"{where} AND (provider <> 'alias' OR EXISTS ("
+        "SELECT 1 FROM feed_source_queue q WHERE q.source_id = feed_sources.id))",
+        params,
+    )
 
 
 def due_and_unclaimed_where(now: datetime | None) -> tuple[str, tuple[str, str]]:

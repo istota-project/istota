@@ -24,9 +24,8 @@ from __future__ import annotations
 import logging
 import random
 import sqlite3
-import time
 from collections.abc import Callable
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 
 import httpx
 
@@ -44,8 +43,10 @@ from istota.feeds.models import (
 )
 from istota.feeds.poller import _backoff_interval, _rate_limit_interval, _schedule
 from istota.feeds.providers.mail_items import (
-    Issue, NoIssue, SourceGone, current_source, read_mail, settle, transaction,
+    MAX_MESSAGE_ATTEMPTS, MAX_MESSAGES_PER_RUN, Issue, NoIssue, SourceGone, claimed_sources,
+    current_source, read_mail, run_clock, settle, transaction,
 )
+from istota.feeds.providers.mail_items import past as _past
 from istota.mail import gmail_api
 from istota.mail.gmail_message import gmail_full_email, gmail_headers, label_named
 from istota.mail.marks import is_auth_mail
@@ -57,8 +58,6 @@ FIRST_FILL_MESSAGES = 100
 RELIST_MESSAGES = 500
 RELIST_OVERLAP_SECONDS = 600
 MAX_HISTORY_PAGES = 10
-MAX_MESSAGES_PER_RUN = 50
-MAX_MESSAGE_ATTEMPTS = 3
 
 
 class _PollFailed(Exception):
@@ -73,10 +72,6 @@ class _OtherMailbox(Exception):
     """The token is for another account than the one the cursor belongs to."""
 
 
-def _past(deadline: float | None) -> bool:
-    return deadline is not None and time.monotonic() >= deadline
-
-
 # -- the poll -----------------------------------------------------------------
 
 
@@ -89,7 +84,7 @@ def poll_due_sources(
     now: datetime,
     deadline: float | None = None,
 ) -> list[SourcePollResult]:
-    """Poll every source that is due, and store how each went.
+    """Poll every label that is due, and store how each went.
 
     ``refused`` is why there is no ``token``: ``not_connected``,
     ``access_not_granted``, ``reconnect_needed`` or ``token_error``. Each due
@@ -98,30 +93,19 @@ def poll_due_sources(
     a ``time.monotonic()`` value past which no source, page of history or
     message is started; what is left stays due.
     """
-    if now.tzinfo is None:
-        raise ValueError("poll_due_sources requires a timezone-aware `now`")
-    now = now.astimezone(timezone.utc)
-    started = time.monotonic()
-
-    def clock() -> datetime:
-        return now + timedelta(seconds=time.monotonic() - started)
-
+    clock = run_clock(now)
     results: list[SourcePollResult] = []
     with feeds_db.connect(ctx.db_path) as conn, gmail_api.new_client() as client:
-        for due in sources.sources_due_for_poll(conn, now):
-            if _past(deadline):
-                break
-            with transaction(conn):
-                claimed = sources.claim_source_for_poll(conn, due.id, now=clock())
-            if not claimed:
-                continue
+        for source_id in claimed_sources(
+            conn, "gmail", clock=clock, stop=lambda: _past(deadline),
+        ):
             try:
                 results.append(_poll_source(
-                    conn, due.id, token=token, refused=refused, client=client,
+                    conn, source_id, token=token, refused=refused, client=client,
                     framework_conn=framework_conn, clock=clock, deadline=deadline,
                 ))
             except SourceGone:
-                logger.info("feeds: source_id=%s removed during its poll", due.id)
+                logger.info("feeds: source_id=%s removed during its poll", source_id)
     return results
 
 

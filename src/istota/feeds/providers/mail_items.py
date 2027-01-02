@@ -3,19 +3,23 @@
 A provider finds its messages, fetches them and asks ``is_auth_mail``.
 :func:`read_mail` then filters, cleans and names one message, writing nothing,
 and :func:`settle` stores what came of it. Neither knows where it came from.
+Around them is what the polls have in common: the clock, the claims, the
+transaction and the limits of a run.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sqlite3
-from collections.abc import Iterator
+import time
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 
 from istota.feeds import sources
-from istota.feeds.mail.clean import Cleaned, clean_mail
+from istota.feeds.mail.clean import MAX_INPUT_CHARS, Cleaned, clean_mail
 from istota.feeds.mail.identity import (
     Headers, Identity, label_identity, mail_identity, skip_reason,
 )
@@ -26,6 +30,53 @@ from istota.feeds.sanitize import extract_images, image_identity
 # How many earlier posts, and how many pictures at the top of each, tell a logo.
 LOGO_POSTS = 10
 LOGO_PICTURES = 3
+
+MAX_MESSAGES_PER_RUN = 50
+MAX_MESSAGE_ATTEMPTS = 3
+
+# What the cleaning reads of a body. HTML over it is not read at all.
+MAX_BODY_CHARS = MAX_INPUT_CHARS
+
+
+def message_key(message_id: str, date: str, subject: str) -> str:
+    """What tells a message from every other, from its headers, for a source
+    whose server has no lasting id for it.
+
+    Not by ``Message-ID`` alone, which some senders repeat.
+    """
+    parts = [" ".join(value.split()) for value in (message_id, date, subject)]
+    # As JSON the three cannot run into each other, and any character will do.
+    return hashlib.sha256(json.dumps(parts).encode()).hexdigest()[:32]
+
+
+def run_clock(now: datetime) -> Callable[[], datetime]:
+    """The time as a run goes on, in UTC, counted from ``now``."""
+    if now.tzinfo is None:
+        raise ValueError("a poll of sources requires a timezone-aware `now`")
+    now, started = now.astimezone(timezone.utc), time.monotonic()
+    return lambda: now + timedelta(seconds=time.monotonic() - started)
+
+
+def past(deadline: float | None) -> bool:
+    """Whether a ``time.monotonic()`` value has gone by."""
+    return deadline is not None and time.monotonic() >= deadline
+
+
+def claimed_sources(
+    conn: sqlite3.Connection,
+    provider: str,
+    *,
+    clock: Callable[[], datetime],
+    stop: Callable[[], bool],
+) -> Iterator[int]:
+    """Claim a provider's due sources one by one, until ``stop`` says so."""
+    for due in sources.sources_due_for_poll(conn, clock(), provider=provider):
+        if stop():
+            return
+        with transaction(conn):
+            claimed = sources.claim_source_for_poll(conn, due.id, now=clock())
+        if claimed:
+            yield due.id
 
 
 class SourceGone(Exception):

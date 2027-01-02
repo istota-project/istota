@@ -767,7 +767,30 @@ def _framework_conn():
         return None
 
 
-def _poll_sources(ctx: FeedsContext, *, deadline: float) -> list:
+def _source_polls(ctx: FeedsContext) -> list:
+    """The kinds of source this run has to read, each as a call given the deadline.
+
+    An address needs nothing from the daemon, so it is read whoever started the
+    run. Gmail is, when the daemon gave this run a token or a reason for none. A
+    run it gave neither leaves the labels due: it is not the module's job, and
+    has no answer to store on them.
+    """
+    polls: list = []
+    with feeds_db.connect(ctx.db_path) as conn:
+        if sources.sources_due_for_poll(conn, provider="alias"):
+            polls.append(_poll_addresses)
+    if ctx.gmail is not None:
+        polls.append(_poll_gmail)
+    return polls
+
+
+def _poll_addresses(ctx: FeedsContext, *, deadline: float) -> list:
+    from istota.feeds.providers.alias import poll_due_alias_sources
+
+    return poll_due_alias_sources(ctx, now=datetime.now(timezone.utc), deadline=deadline)
+
+
+def _poll_gmail(ctx: FeedsContext, *, deadline: float) -> list:
     from istota.feeds.providers.gmail import poll_due_sources
 
     framework_conn = _framework_conn() if ctx.gmail.token else None
@@ -808,7 +831,8 @@ def _add_sources(payload: dict, results: list) -> None:
 def cmd_poll(ctx: FeedsContext, limit) -> None:
     """Poll every feed whose ``next_poll_at`` is in the past.
 
-    Not the Gmail labels: only the scheduled run is given a token for those.
+    Not the sources of mail: the scheduled run reads those, and it alone is
+    given a token for Gmail.
     """
     from istota.feeds.models import DEFAULT_MAX_RUN_SECONDS
 
@@ -831,10 +855,9 @@ def cmd_run_scheduled(ctx: FeedsContext, limit) -> None:
     larger than the cap drains over consecutive ticks rather than being
     dropped. ``--limit`` still overrides, in both directions.
 
-    Sources are polled after the feeds, when the daemon gave this run a Gmail
-    token or a reason for none. A run it gave neither leaves them due: it is
-    not the module's job, and has no answer to store on them. Neither half
-    failing stops the other. The two share ``DEFAULT_MAX_RUN_SECONDS``.
+    Sources are polled after the feeds, one kind after another
+    (:func:`_source_polls`). Neither the feeds nor one kind failing stops the
+    rest. They share ``DEFAULT_MAX_RUN_SECONDS``.
     """
     from istota.feeds.models import (
         DEFAULT_MAX_RUN_SECONDS,
@@ -844,7 +867,8 @@ def cmd_run_scheduled(ctx: FeedsContext, limit) -> None:
 
     if limit is None:
         limit = DEFAULT_SCHEDULED_POLL_LIMIT
-    if ctx.gmail is None:
+    polls = _source_polls(ctx)
+    if not polls:
         payload = _poll_report(_poll_feeds(ctx, limit, max_run_seconds=DEFAULT_MAX_RUN_SECONDS))
         _output({**payload, "sources": []})
         return
@@ -860,14 +884,20 @@ def cmd_run_scheduled(ctx: FeedsContext, limit) -> None:
         feeds_error = e
 
     payload = _poll_report(outcomes)
-    try:
-        _add_sources(payload, _poll_sources(ctx, deadline=deadline))
-    except Exception as e:  # noqa: BLE001 — the feeds' own result stands
-        # Its text is left out: this run holds a token and somebody's mail.
-        logger.warning("feeds: polling the sources failed: %s", type(e).__name__)
+    results: list = []
+    failures = []
+    for poll in polls:
+        try:
+            results += poll(ctx, deadline=deadline)
+        except Exception as e:  # noqa: BLE001 — what the others did stands
+            # Its text is left out: this run holds a token and somebody's mail.
+            logger.warning("feeds: polling the sources failed: %s", type(e).__name__)
+            failures.append(type(e).__name__)
+    _add_sources(payload, results)
+    if failures:
         payload.update(
-            status="partial_error", errors=payload["errors"] + 1, sources=[],
-            sources_error=type(e).__name__,
+            status="partial_error", errors=payload["errors"] + len(failures),
+            sources_error=", ".join(failures),
         )
     if feeds_error is not None:
         raise feeds_error

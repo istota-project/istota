@@ -3112,8 +3112,9 @@ def _feeds_gmail_env(
     token, and the skill proxy gives one to ``email`` alone. Google does not
     narrow a full Gmail grant, so this one may be able to send. The limit is
     therefore who holds it: the seeded job, with no argument of anybody's
-    choosing, while one of that user's sources is due. Everything else gets
-    neither variable, and leaves the sources as they are.
+    choosing, while one of that user's Gmail sources is due. Everything else
+    gets neither variable, and leaves those sources as they are. Any other kind
+    of source being due is no reason to ask Google.
     """
     if skill_name != "feeds":
         return {}
@@ -3138,7 +3139,7 @@ def _feeds_gmail_env(
         if not path.exists():
             return {}
         with feeds_db.connect(path) as feeds_conn:
-            if not sources_due_for_poll(feeds_conn):
+            if not sources_due_for_poll(feeds_conn, provider="gmail"):
                 return {}
     except Exception as e:  # noqa: BLE001 — the ordinary feeds are still polled
         logger.warning(

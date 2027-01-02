@@ -26,12 +26,19 @@ from istota.sandbox.vpn_route import VpnRoute
 # to ``{provider}:{id}`` so old exports import cleanly on fresh machines.
 PROVIDER_SCHEMES = ("tumblr:", "arena:")
 
-# ``gmail:<label>`` is not in the list above: it names a row in
-# ``feed_sources``, which makes feeds, and never a feed itself.
+# These are not in the list above: each names a row in ``feed_sources``, which
+# makes feeds, and never a feed itself. ``gmail:<label>`` is a Gmail label and
+# ``alias:<name>`` the mail to an address of Istota's that the user gives out.
 GMAIL_SOURCE_SCHEME = "gmail:"
-# ``gmail-feed:<id>`` is the stored URL of one such feed. Only
-# ``feeds/sources.py`` writes it; no user may name one.
-MAIL_FEED_SCHEME = "gmail-feed:"
+ALIAS_SOURCE_SCHEME = "alias:"
+_SOURCE_SCHEMES = (GMAIL_SOURCE_SCHEME, ALIAS_SOURCE_SCHEME)
+# The stored URL of a feed a source made, by its ``mail_feeds`` id: the first
+# for a label, the second for any other source. Only ``feeds/sources.py``
+# writes one; no user may name one.
+GMAIL_FEED_SCHEME = "gmail-feed:"
+MAIL_FEED_SCHEME = "mail-feed:"
+
+MAX_ALIAS_SOURCE_NAME_CHARS = 60
 
 # How a source's mail is made into feeds: one for each sender or mailing list,
 # or one for all of it.
@@ -57,6 +64,7 @@ _SOURCE_TYPE_POLL_DEFAULTS: dict[str, int] = {
     "tumblr": 60,
     "arena": 60,
     "gmail": DEFAULT_SOURCE_POLL_INTERVAL_MINUTES,
+    "alias": DEFAULT_SOURCE_POLL_INTERVAL_MINUTES,
 }
 
 
@@ -280,7 +288,7 @@ class FeedsContext:
     ``private_hosts`` is what ``[private_hosts]`` grants to ``feeds``: the only
     hosts an RSS fetch may reach on a non-public address. ``vpn`` is the hosts
     every kind of feed is read through the VPN from. ``gmail`` is set in the
-    scheduler's own poll while a source is due, and nowhere else.
+    scheduler's own poll while a Gmail source is due, and nowhere else.
     """
     user_id: str
     data_dir: Path
@@ -305,7 +313,7 @@ class FeedRecord:
     title: str | None
     site_url: str | None
     category_id: int | None
-    source_type: str            # 'rss' | 'tumblr' | 'arena' | 'gmail'
+    source_type: str            # 'rss' | 'tumblr' | 'arena' | 'gmail' | 'alias'
     etag: str | None
     last_modified: str | None
     last_fetched_at: str | None
@@ -333,11 +341,16 @@ class FeedRecord:
 
 @dataclass
 class SourceRecord:
-    """A row from the ``feed_sources`` table, field for column."""
+    """A row from the ``feed_sources`` table, field for column.
+
+    For an address ``label_name`` is the source's name, ``label_id`` the token
+    its address is found by, and the cursor columns (``mailbox``,
+    ``history_id``, ``last_read_at``) stay None.
+    """
     id: int
-    url: str                    # gmail:<label name as added>
-    provider: str               # 'gmail'
-    label_id: str | None        # None until a poll has resolved the name
+    url: str                    # gmail:<label name as added> or alias:<name>
+    provider: str               # 'gmail' | 'alias'
+    label_id: str | None        # None until a poll has resolved a label's name
     label_name: str
     mailbox: str | None
     category_id: int | None
@@ -511,19 +524,21 @@ def detect_source_type(url: object) -> str:
         return "tumblr"
     if lo.startswith("arena:"):
         return "arena"
-    if lo.startswith((GMAIL_SOURCE_SCHEME, MAIL_FEED_SCHEME)):
+    if lo.startswith((GMAIL_SOURCE_SCHEME, GMAIL_FEED_SCHEME)):
         return "gmail"
+    if lo.startswith((ALIAS_SOURCE_SCHEME, MAIL_FEED_SCHEME)):
+        return "alias"
     return "rss"
 
 
 def is_source_url(url: object) -> bool:
     """Whether this names a source, which makes feeds, rather than a feed."""
-    return _as_text(url).lower().startswith(GMAIL_SOURCE_SCHEME)
+    return _as_text(url).lower().startswith(_SOURCE_SCHEMES)
 
 
 def is_mail_feed_url(url: object) -> bool:
     """Whether this is the stored URL of a feed a source made."""
-    return _as_text(url).lower().startswith(MAIL_FEED_SCHEME)
+    return _as_text(url).lower().startswith((GMAIL_FEED_SCHEME, MAIL_FEED_SCHEME))
 
 
 def parse_gmail_source(value: object) -> str:
@@ -531,7 +546,7 @@ def parse_gmail_source(value: object) -> str:
 
     Raises ``ValueError``, with text for the user, when it names none.
     """
-    if not is_source_url(value):
+    if not _as_text(value).lower().startswith(GMAIL_SOURCE_SCHEME):
         raise ValueError("A Gmail source is written gmail:<label>.")
     label = _as_text(value)[len(GMAIL_SOURCE_SCHEME):].strip()
     if not label:
@@ -542,6 +557,25 @@ def parse_gmail_source(value: object) -> str:
             "that labels their mail."
         )
     return label
+
+
+def parse_alias_source(value: object) -> str:
+    """The name in ``alias:<name>``. Raises ``ValueError``, with text for the
+    user, for one that will not do."""
+    if not _as_text(value).lower().startswith(ALIAS_SOURCE_SCHEME):
+        raise ValueError("An address for feeds is written alias:<name>.")
+    name = _as_text(value)[len(ALIAS_SOURCE_SCHEME):].strip()
+    if not name:
+        raise ValueError("Give the address a name, as in alias:Projects.")
+    if len(name) > MAX_ALIAS_SOURCE_NAME_CHARS:
+        raise ValueError(
+            f"A name has at most {MAX_ALIAS_SOURCE_NAME_CHARS} characters."
+        )
+    if name.splitlines() != [name] or any(ord(ch) < 0x20 for ch in name):
+        raise ValueError("A name is one line of text.")
+    if addresses_in_text(name) == [name.lower()]:
+        raise ValueError("Give a name, not an email address. The address is made for you.")
+    return name
 
 
 # Neither identifier can hold a query or a fragment, and neither marker is
@@ -625,6 +659,8 @@ def normalize_feed_url(url: object) -> str:
     if is_source_url(text):
         # Ahead of the identifier rule, which cuts at "?", "#" and "/".
         try:
+            if detect_source_type(text) == "alias":
+                return f"{ALIAS_SOURCE_SCHEME}{parse_alias_source(text)}"
             return f"{GMAIL_SOURCE_SCHEME}{parse_gmail_source(text)}"
         except ValueError:
             return ""

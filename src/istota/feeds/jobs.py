@@ -5,7 +5,7 @@ these jobs into the ``scheduled_jobs`` table. Names use the
 ``_module.feeds.`` prefix so CRON.md orphan deletion never touches them.
 
 Two jobs are auto-seeded. ``run_scheduled`` polls every feed whose
-``next_poll_at`` is in the past, then every source (a Gmail label); the
+``next_poll_at`` is in the past, then every source of mail that is due; the
 scheduler looks every five minutes and queues it only when one is due (#933). ``prune`` applies
 the entry retention policy once a day. Users wanting a
 narrated/observable poll can add their own prompt-based job to CRON.md.
