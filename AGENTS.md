@@ -46,6 +46,7 @@ Subsystems:
 - `health.md` — health module schema, documents store, OCR/explainer, serialisers, surfaces
 - `location.md` — GPS pings, place detection, visits, Overland/Garmin ingest
 - `feeds.md` — native RSS/Atom/Tumblr/Are.na poller, per-user SQLite, image dedupe, and the mail under a Gmail label
+- `reading.md` — the reading engine: somebody else's HTML as posts and mail, the profiles, quoted history, who decides the pictures, a mail as its sender designed it and what confines it, and the reading preferences
 - `wallet.md` — payment cards, purchase approval, private checkout fills and static-card limits
 - `money.md` — quarterly tax estimator, portfolio snapshots, classifications
 - `memory.md` — USER.md/CHANNEL.md/GROUP.md, per-skill overlays, knowledge graph, playbooks, sleep cycle
@@ -269,6 +270,7 @@ src/istota/
 │   ├── egress_routes.py  # A subject's network access for the job and assignment pages: a user's own approvals and refusals → sandbox.md
 │   ├── network_request_routes.py  # Network access for a user's own chats: the user's card in Settings, Credentials, and Admin › Network access with its allowed and blocked sites → web-ui.md, sandbox.md
 │   ├── traffic_routes.py # Admin › Network access, Traffic: where tasks sent something, an admin's answer to a finding, its transcript and the model review → web-ui.md
+│   ├── reading_routes.py # Settings, Preferences, Reading: how a user reads posts and briefings, and the lists of values → reading.md
 │   ├── job_routes.py     # Settings, Scheduled jobs: a user's own jobs, the file merged with the table, and the writes → sandbox.md
 │   ├── assignment_routes.py  # Settings, Assignments: a user's own assignments, read and steered → assignments.md
 │   ├── alias_routes.py   # Settings, Email, Aliases: a user's own alias addresses and the mail filed under them, and the bell's link to one → web-ui.md
@@ -352,7 +354,17 @@ src/istota/
 │   ├── gmail_access.py   # Whether a user's Gmail may be read, and the token for it, which leaves the poll and the web process nowhere → feeds.md
 │   ├── mail/identity.py  # Which feed a message belongs to, and which mail is left out → feeds.md
 │   └── providers/gmail.py  # The poll of one label: history since the cursor, then the queued messages one at a time → feeds.md
-├── reading/              # Somebody else's HTML made readable and safe, for feeds and mail: render.py (the one entry point) and profiles.py (what a post, a newsletter and a letter each get) over clean.py (the structure), blocks.py and publishers/ (a newsletter publisher's own parts taken out), plain.py (a letter's plain text), sanitize.py (the allowlist every body ends in, and who decides its pictures), text_view.py (the body as one column of words), quotes.py and folding.py (a mail's quoted history, in text and in HTML), original.py (a mail as its sender designed it: a document of its own for a sandboxed frame, and its policy); imports only `lib/` → feeds.md
+├── reading/              # Somebody else's HTML made readable and safe, for feeds and mail; imports only `lib/` → reading.md
+│   ├── render.py         # The one way in: `render(Body, Options)`, cleaned by a profile and sanitized
+│   ├── profiles.py       # What a post, a newsletter and a letter each get
+│   ├── clean.py          # The structure: hidden text, tracking pixels, layout tables; decides nothing about safety
+│   ├── blocks.py, publishers/  # A newsletter publisher's own parts taken out → feeds.md
+│   ├── sanitize.py       # The allowlist every body ends in, and who decides its pictures
+│   ├── plain.py          # A letter's plain text: quotes, links, `format=flowed`
+│   ├── quotes.py, folding.py  # A mail's quoted history, in text (the mail poller's too) and in HTML
+│   ├── text_view.py      # A body as one column of words
+│   ├── original.py       # A mail as its sender designed it: a document for a sandboxed frame, and its policy
+│   └── css.py            # A sender's CSS with every address that loads taken out
 ├── health/               # Body stats, bloodwork, biomarker trends, encounters, immunizations, Garmin, OCR; explain_requests.py (the explainer's question, asked of the daemon)
 ├── money/                # Accounting, invoices, work log, portfolio snapshots, the quarterly tax estimator → money.md
 ├── wallet/               # Payment cards, purchase policy and authorization, card-fill claims → wallet.md

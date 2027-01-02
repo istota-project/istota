@@ -176,7 +176,7 @@ Either object can have `"trusted": true`.
 
 Briefings in the web app shows personal and group editions, newest first, with a filter for the audience and an archive. An edition counts as read when its text has been shown there, not when it arrived by mail. The check in the header marks all as read, or those of the chosen briefing.
 
-An edition is a page of cards in the order of the blocks. A narrow page has one column. An older edition without blocks is one card.
+An edition is a page of cards in the order of the blocks. A narrow page has one column. An older edition without blocks is one card. Font, size and line spacing of the text follow your [reading preferences](web-interface.md#reading-preferences), and the preview for an author does not.
 
 A personal briefing is given its own last edition when it writes the next one, so that it tells news once and returns to a story only when something changed.
 
