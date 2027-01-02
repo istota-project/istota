@@ -28,13 +28,14 @@ Each entry:
 | `origin` | the surface the room was created on: `web` or `talk` |
 | `talk_token` | the Talk conversation this room is also open in, when it is one |
 | `target` | **what to write in `CRON.md`** to deliver into this room |
-| `archived` | the room is closed; delivery into it is suppressed |
+| `archived` | the room is closed for everybody; delivery into it is suppressed. Not a room the user archived in web chat |
 | `is_current` | this is the room the task you are running is in |
 
-A room the user has hidden is left out, as archived ones are. It still exists
-and delivery into it still works, so `nextcloud talk create` refuses its name
-even though nothing here shows it; if that happens, the refusal names the token
-to use.
+A room the user archived in web chat is left out, with or without
+`--include-archived`. Only they can unarchive it, in web chat. It still exists
+and delivery into it still works, silently, so `nextcloud talk create` refuses
+its name even though nothing here shows it; if that happens, the refusal names
+the token to use.
 
 ## Do not create a room to post into one
 

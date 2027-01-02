@@ -152,7 +152,7 @@ def home_room_choices(conn, user_id: str) -> list[dict]:
     """The rooms a home room may be set to: every room of the user's that
     `own_room_destination` accepts now, as ``{token, surface, label}``.
 
-    The user's member rooms, hidden ones included since a post still lands
+    The user's member rooms, ones they archived included since a post still lands
     there, plus their WhatsApp and SMS chats, which `routing.private_phone_room`
     finds without a membership row. Nothing is created.
     """
